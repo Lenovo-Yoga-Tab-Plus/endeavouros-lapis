@@ -75,21 +75,7 @@ if [ ! -d "$SENSOR/sensors/persist/registry/registry" ]; then
 fi
 
 echo "### Installing boot and login files..."
-mkdir -p "$ROOTFS/etc/systemd/system"
-cat > "$ROOTFS/etc/systemd/system/mark-boot-successful.service" <<'EOF'
-[Unit]
-Description=Mark the booted slot successful
-After=local-fs.target
-ConditionPathExists=/usr/bin/lapis-slot
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/lapis-slot mark-successful
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-EOF
+# mark-boot-successful.service ships in lapis-utils and is enabled there.
 
 install -Dm600 "$SSH_PUBKEY" "$ROOTFS/root/.ssh/authorized_keys"
 chmod 700 "$ROOTFS/root/.ssh"

@@ -58,7 +58,7 @@ ESP_LABEL="EOSLAPIS"
 DTB_NAME="sm8650-lenovo-tb520fu.dtb"
 # Firmware leaves the panel and USB clocks running. They have to stay that way
 # or the panel goes blank as soon as the kernel boots past GRUB.
-CMDLINE="root=LABEL=$ROOTFS_LABEL rw rootwait console=tty0 clk_ignore_unused pd_ignore_unused regulator_ignore_unused quiet splash plymouth.force-scale=1"
+CMDLINE="root=LABEL=$ROOTFS_LABEL rw rootwait console=tty0 quiet splash plymouth.force-scale=1"
 if [ -z "${LAPIS_REPO_NAME:-}" ]; then
     LAPIS_REPO_NAME="lapis-pkgs"
 fi
@@ -316,7 +316,7 @@ enable_unit tuned.service
 enable_unit tuned-ppd.service
 enable_unit mark-boot-successful.service
 enable_unit lapis-hardware-mac.service
-enable_unit lapis-tablet-mode.service
+# lapis-tablet-mode removed; pogo driver reports SW_TABLET_MODE.
 enable_unit mnt-persist.mount
 
 KERNEL="$ROOTFS_DIR/boot/Image"
