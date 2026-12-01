@@ -131,6 +131,8 @@ BASE_PACKAGES=(
     dracut
     plymouth
     lapis-metapkg
+    lapis-fingerprint
+    fprintd
     lapis-dracut
     lapis-grub-config
     waydroid
@@ -229,8 +231,8 @@ for pkg in "${WANTED[@]}"; do
 done
 
 case "$DE_NAME" in
-    gnome) REQUIRED=(lapis-metapkg lapis-dracut lapis-grub-config dracut waydroid linux-firmware linux-firmware-qcom linux-firmware-atheros networkmanager bluez bluez-utils openssh firefox python gnome-shell gdm plymouth pipewire) ;;
-    plasma) REQUIRED=(lapis-metapkg lapis-dracut lapis-grub-config dracut waydroid linux-firmware linux-firmware-qcom linux-firmware-atheros networkmanager bluez bluez-utils openssh firefox python plasma-desktop sddm plymouth pipewire) ;;
+    gnome) REQUIRED=(lapis-metapkg lapis-fingerprint fprintd lapis-dracut lapis-grub-config dracut waydroid linux-firmware linux-firmware-qcom linux-firmware-atheros networkmanager bluez bluez-utils openssh firefox python gnome-shell gdm plymouth pipewire) ;;
+    plasma) REQUIRED=(lapis-metapkg lapis-fingerprint fprintd lapis-dracut lapis-grub-config dracut waydroid linux-firmware linux-firmware-qcom linux-firmware-atheros networkmanager bluez bluez-utils openssh firefox python plasma-desktop sddm plymouth pipewire) ;;
 esac
 for pkg in archlinuxarm-keyring endeavouros-keyring "${REQUIRED[@]}"; do
     if ! printf '%s\n' "${AVAILABLE[@]}" | grep -qx "$pkg"; then
@@ -396,6 +398,14 @@ if [ ! -x "$ROOTFS_DIR/usr/lib/lapis/iio-sensor-proxy" ] ||
     ! grep -qx 'ExecStart=/usr/lib/lapis/iio-sensor-proxy' \
         "$ROOTFS_DIR/usr/lib/systemd/system/iio-sensor-proxy.service.d/lapis-sensor-proxy.conf" 2>/dev/null; then
     echo "lapis-metapkg did not install lapis-sensor-proxy" >&2
+    exit 1
+fi
+
+if [ ! -x "$ROOTFS_DIR/usr/lib/lapis-fingerprint/bin/gf_probe" ] ||
+    [ ! -f "$ROOTFS_DIR/usr/lib/lapis-fingerprint/lib/libfprint-2.so.2" ] ||
+    [ ! -f "$ROOTFS_DIR/usr/lib/systemd/system/lapis-qtee.service" ] ||
+    [ ! -f "$ROOTFS_DIR/usr/lib/firmware/goodixfp64.mdt" ]; then
+    echo "lapis-fingerprint did not install the Goodix TEE fingerprint stack" >&2
     exit 1
 fi
 
