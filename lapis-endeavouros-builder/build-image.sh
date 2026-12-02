@@ -58,7 +58,7 @@ ESP_LABEL="EOSLAPIS"
 DTB_NAME="sm8650-lenovo-tb520fu.dtb"
 # Firmware leaves the panel and USB clocks running. They have to stay that way
 # or the panel goes blank as soon as the kernel boots past GRUB.
-CMDLINE="root=LABEL=$ROOTFS_LABEL rw rootwait console=tty0 quiet splash plymouth.force-scale=1 mem_sleep_default=s2idle"
+CMDLINE="root=LABEL=$ROOTFS_LABEL rw rootwait console=tty0 quiet splash plymouth.force-scale=2 mem_sleep_default=s2idle"
 if [ -z "${LAPIS_REPO_NAME:-}" ]; then
     LAPIS_REPO_NAME="lapis-pkgs"
 fi
@@ -274,15 +274,15 @@ EOF
 printf '%s\n' 'LANG=C.UTF-8' > "$ROOTFS_DIR/etc/locale.conf"
 printf '%s\n' 'KEYMAP=us' > "$ROOTFS_DIR/etc/vconsole.conf"
 printf '%s\n' "$CMDLINE" > "$ROOTFS_DIR/etc/cmdline"
-# 2944x1840 at ~270 dpi. Without this, Plymouth draws the splash at half
-# the panel size and scales it up.
+# 2944x1840 at ~270 dpi. Scale 1 draws the spinner at native pixels and it
+# looks tiny. Scale 2 matches the panel.
 mkdir -p "$ROOTFS_DIR/etc/plymouth"
 cat > "$ROOTFS_DIR/etc/plymouth/plymouthd.conf" <<'EOF'
 [Daemon]
 Theme=spinner
 ShowDelay=0
 DeviceTimeout=8
-DeviceScale=1
+DeviceScale=2
 EOF
 cat > "$ROOTFS_DIR/etc/fstab" <<EOF
 LABEL=$ROOTFS_LABEL /         ext4 defaults,x-systemd.growfs 0 1
