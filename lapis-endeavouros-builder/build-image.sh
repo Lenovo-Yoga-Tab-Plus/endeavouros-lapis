@@ -121,7 +121,7 @@ EOF
 
 BASE_PACKAGES=(
     base sudo nano vim
-    linux-firmware linux-firmware-qcom linux-firmware-atheros
+    linux-firmware-qcom linux-firmware-atheros
     archlinuxarm-keyring
     endeavouros-keyring endeavouros-mirrorlist
     eos-hooks
@@ -231,8 +231,8 @@ for pkg in "${WANTED[@]}"; do
 done
 
 case "$DE_NAME" in
-    gnome) REQUIRED=(lapis-metapkg lapis-fingerprint fprintd lapis-dracut lapis-grub-config dracut waydroid linux-firmware linux-firmware-qcom linux-firmware-atheros networkmanager bluez bluez-utils openssh firefox python gnome-shell gdm plymouth pipewire) ;;
-    plasma) REQUIRED=(lapis-metapkg lapis-fingerprint fprintd lapis-dracut lapis-grub-config dracut waydroid linux-firmware linux-firmware-qcom linux-firmware-atheros networkmanager bluez bluez-utils openssh firefox python plasma-desktop sddm plymouth pipewire) ;;
+    gnome) REQUIRED=(lapis-metapkg lapis-fingerprint fprintd lapis-dracut lapis-grub-config dracut waydroid linux-firmware-qcom linux-firmware-atheros networkmanager bluez bluez-utils openssh firefox python gnome-shell gdm plymouth pipewire) ;;
+    plasma) REQUIRED=(lapis-metapkg lapis-fingerprint fprintd lapis-dracut lapis-grub-config dracut waydroid linux-firmware-qcom linux-firmware-atheros networkmanager bluez bluez-utils openssh firefox python plasma-desktop sddm plymouth pipewire) ;;
 esac
 for pkg in archlinuxarm-keyring endeavouros-keyring "${REQUIRED[@]}"; do
     if ! printf '%s\n' "${AVAILABLE[@]}" | grep -qx "$pkg"; then
@@ -533,16 +533,22 @@ write_esp_grub_cfg "$ESP_MNT/EFI/BOOT/grub.cfg"
 umount "$ESP_MNT"
 
 echo "### Creating the root filesystem image..."
+# pacstrap leaves the downloaded .pkg.tar.zst files in the new root. They
+# are already compressed, so they inflate du and barely shrink in the zip.
+rm -rf "$ROOTFS_DIR/var/cache/pacman/pkg"
+install -d -m 0755 "$ROOTFS_DIR/var/cache/pacman/pkg"
 # Same sizing as the pipa image: the file is the installed tree plus a
 # little spare room. x-systemd.growfs in fstab grows it to the partition
 # on first boot, so the image is not the size of the arch partition.
 ROOT_BYTES="$(du -sb "$ROOTFS_DIR" | awk '{print $1}')"
 ROOT_MB="$(( ROOT_BYTES / 1024 / 1024 + ROOT_BYTES / 1024 / 1024 / 8 + 512 ))"
+echo "Rootfs size: ${ROOT_MB}M"
 truncate -s "${ROOT_MB}M" "$OUT/endeavouros_rootfs.raw"
 MKE2FS_DEVICE_SECTSIZE=4096 MKE2FS_DEVICE_PHYS_SECTSIZE=4096 \
     mkfs.ext4 -F -L "$ROOTFS_LABEL" -b 4096 "$OUT/endeavouros_rootfs.raw"
 mount -o loop "$OUT/endeavouros_rootfs.raw" "$IMAGE_MNT"
-rsync -aHAX --exclude '/tmp/*' "$ROOTFS_DIR/" "$IMAGE_MNT/"
+rsync -aHAX --exclude '/tmp/*' --exclude '/var/cache/pacman/pkg/*' \
+    "$ROOTFS_DIR/" "$IMAGE_MNT/"
 umount "$IMAGE_MNT"
 
 echo "### Packing the release archive..."
