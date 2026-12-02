@@ -16,7 +16,7 @@ Boot is Mu-Silicium UEFI, a FAT EFI system partition, an ext4 boot filesystem, a
 GRUB loads `/Image` and `/dtbs/qcom/sm8650-lenovo-tb520fu.dtb` from the boot filesystem. The menu is `\EFI\BOOT\grub.cfg` on the EFI partition: `search --set=root --label boot`, then `linux /Image` and `devicetree`. The kernel is `linux-lapis`. It mounts the root named on its command line. The root line in `/etc/fstab` is `defaults,x-systemd.growfs`. On first boot systemd grows that filesystem to the partition, the same way the Pipa image fills its root partition.
 
 ```
-root=LABEL=eos-lapis rw rootwait console=tty0 quiet splash plymouth.force-scale=1
+root=LABEL=eos-lapis rw rootwait console=tty0 quiet splash plymouth.force-scale=1 mem_sleep_default=s2idle
 ```
 
 The image installs the EndeavourOS desktop for the selected session, the base group, the EndeavourOS apps, and Firefox. It also stages the ath12k `tb520fu/` firmware layout with the generic board file, the SSC sensor root, `qrtr-ns`, and the hexagonrpcd build that serves that root. `sshd` is enabled, and the tablet SSH public key is installed for root. A oneshot runs `lapis-slot mark-successful` after boot.
@@ -57,7 +57,7 @@ Each archive contains:
 
 ## First boot
 
-GNOME runs `gnome-initial-setup`. Plasma uses the login screen. Root password is `root`. Hostname is `lapis`. USB networking comes from `lapis-configs`. SSH accepts the `tb520fu-host` key as root.
+GNOME runs `gnome-initial-setup`. Plasma uses the login screen. Root login is locked; SSH accepts the `tb520fu-host` key as root. Hostname is `lapis`. USB networking comes from `lapis-configs`.
 
 ## Status
 
@@ -82,4 +82,4 @@ GNOME runs `gnome-initial-setup`. Plasma uses the login screen. Root password is
 | Proximity | Working |
 | Compass | Working |
 | Suspend | Working |
-| Fingerprint | Not working |
+| Fingerprint | Working |

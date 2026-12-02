@@ -58,7 +58,7 @@ ESP_LABEL="EOSLAPIS"
 DTB_NAME="sm8650-lenovo-tb520fu.dtb"
 # Firmware leaves the panel and USB clocks running. They have to stay that way
 # or the panel goes blank as soon as the kernel boots past GRUB.
-CMDLINE="root=LABEL=$ROOTFS_LABEL rw rootwait console=tty0 quiet splash plymouth.force-scale=1"
+CMDLINE="root=LABEL=$ROOTFS_LABEL rw rootwait console=tty0 quiet splash plymouth.force-scale=1 mem_sleep_default=s2idle"
 if [ -z "${LAPIS_REPO_NAME:-}" ]; then
     LAPIS_REPO_NAME="lapis-pkgs"
 fi
@@ -304,9 +304,22 @@ enable_unit() {
     arch-chroot "$ROOTFS_DIR" systemctl enable "$1"
 }
 enable_unit NetworkManager.service
+mkdir -p "$ROOTFS_DIR/etc/NetworkManager/conf.d"
+rm -f "$ROOTFS_DIR/etc/NetworkManager/conf.d/wifi-iwd.conf"
+cat > "$ROOTFS_DIR/etc/NetworkManager/conf.d/wifi.conf" <<'EOF'
+[device]
+wifi.backend=wpa_supplicant
+EOF
 case "$DE_NAME" in
     gnome) enable_unit gdm.service ;;
-    plasma) enable_unit sddm.service ;;
+    plasma)
+        enable_unit sddm.service
+        mkdir -p "$ROOTFS_DIR/etc/environment.d"
+        cat > "$ROOTFS_DIR/etc/environment.d/90-plasma-keyboard.conf" <<EOF
+KWIN_IM_SHOW_ALWAYS=1
+PLASMA_KEYBOARD_USE_QT_LAYOUTS=1
+EOF
+        ;;
 esac
 enable_unit bluetooth.service
 enable_unit sshd.service
@@ -314,6 +327,8 @@ enable_unit qrtr-ns.service
 enable_unit hexagonrpcd-adsp-sensorspd.service
 enable_unit lapis-ssc-resume.service
 enable_unit iio-sensor-proxy.service
+enable_unit lapis-qtee.service
+enable_unit lapis-gk-state.service
 enable_unit tuned.service
 enable_unit tuned-ppd.service
 enable_unit mark-boot-successful.service
