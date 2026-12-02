@@ -67,8 +67,13 @@ printf '0\n' > "$SENSOR/socinfo/platform_subtype_id"
 printf '65536\n' > "$SENSOR/socinfo/platform_version"
 printf '577\n' > "$SENSOR/socinfo/soc_id"
 printf '2.0\n' > "$SENSOR/socinfo/revision"
-mkdir -p "$SENSOR/data/vendor/aplogd"
+mkdir -p "$SENSOR/data/vendor/aplogd" \
+    "$SENSOR/vendor/etc/sensors" \
+    "$SENSOR/mnt/vendor/persist"
 : > "$SENSOR/data/vendor/aplogd/log.txt"
+ln -s ../../../sensors/config "$SENSOR/vendor/etc/sensors/config"
+ln -s ../../../sensors/sns_reg.conf "$SENSOR/vendor/etc/sensors/sns_reg_config"
+ln -s ../../../sensors/persist "$SENSOR/mnt/vendor/persist/sensors"
 if [ ! -d "$SENSOR/sensors/persist/registry/registry" ]; then
     echo "sensor registry is missing the nested registry directory" >&2
     exit 1
