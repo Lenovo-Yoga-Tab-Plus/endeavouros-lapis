@@ -251,8 +251,12 @@ printf '%s\n' "$CMDLINE" > "$ROOTFS_DIR/boot/cmdline.txt"
 printf 'lapis placeholder initramfs\n' | gzip -c > "$ROOTFS_DIR/boot/initramfs.img"
 
 echo "### Bootstrapping rootfs with pacstrap (${#AVAILABLE[@]} packages)..."
+# lapis-configs 1.1-16 shipped plymouthd.conf, which plymouth already owns.
+# 1.1-17 stops packaging that path; this overwrite keeps image builds working
+# against a Pages repo that still has 16. The builder writes DeviceScale below.
 attempt=1
-while ! pacstrap -C "$PACMAN_CONF" -KGM "$ROOTFS_DIR" "${AVAILABLE[@]}"; do
+while ! pacstrap -C "$PACMAN_CONF" -KGM "$ROOTFS_DIR" \
+    --overwrite '/etc/plymouth/plymouthd.conf' "${AVAILABLE[@]}"; do
     if [ "$attempt" -ge 5 ]; then
         echo "Failed to install packages to new root" >&2
         exit 1
