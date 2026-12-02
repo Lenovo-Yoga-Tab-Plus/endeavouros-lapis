@@ -251,12 +251,20 @@ printf '%s\n' "$CMDLINE" > "$ROOTFS_DIR/boot/cmdline.txt"
 printf 'lapis placeholder initramfs\n' | gzip -c > "$ROOTFS_DIR/boot/initramfs.img"
 
 echo "### Bootstrapping rootfs with pacstrap (${#AVAILABLE[@]} packages)..."
-# lapis-configs 1.1-16 shipped plymouthd.conf, which plymouth already owns.
-# 1.1-17 stops packaging that path; this overwrite keeps image builds working
-# against a Pages repo that still has 16. The builder writes DeviceScale below.
+# lapis-configs 1.1-16 ships plymouthd.conf, which plymouth also owns.
+# pacman --overwrite does not allow two packages in the same transaction to
+# claim that path. Install plymouth first, then these two against it.
+# 1.1-17 stops packaging the file; this stays safe either way.
+PACSTRAP_PACKAGES=()
+DEFERRED_PACKAGES=()
+for pkg in "${AVAILABLE[@]}"; do
+    case "$pkg" in
+        lapis-configs|lapis-metapkg) DEFERRED_PACKAGES+=("$pkg") ;;
+        *) PACSTRAP_PACKAGES+=("$pkg") ;;
+    esac
+done
 attempt=1
-while ! pacstrap -C "$PACMAN_CONF" -KGM "$ROOTFS_DIR" \
-    --overwrite '/etc/plymouth/plymouthd.conf' "${AVAILABLE[@]}"; do
+while ! pacstrap -C "$PACMAN_CONF" -KGM "$ROOTFS_DIR" "${PACSTRAP_PACKAGES[@]}"; do
     if [ "$attempt" -ge 5 ]; then
         echo "Failed to install packages to new root" >&2
         exit 1
@@ -265,6 +273,12 @@ while ! pacstrap -C "$PACMAN_CONF" -KGM "$ROOTFS_DIR" \
     attempt=$((attempt + 1))
     sleep 20
 done
+if [ ${#DEFERRED_PACKAGES[@]} -gt 0 ]; then
+    echo "### Installing ${DEFERRED_PACKAGES[*]} after Plymouth..."
+    pacman --config "$PACMAN_CONF" -r "$ROOTFS_DIR" -S --noconfirm \
+        --overwrite '/etc/plymouth/plymouthd.conf' --overwrite '*/plymouthd.conf' \
+        "${DEFERRED_PACKAGES[@]}"
+fi
 echo "### Installing packager keys into the rootfs..."
 arch-chroot "$ROOTFS_DIR" pacman-key --populate archlinuxarm endeavouros
 
