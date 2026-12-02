@@ -325,8 +325,12 @@ enable_unit NetworkManager.service
 mkdir -p "$ROOTFS_DIR/etc/NetworkManager/conf.d"
 rm -f "$ROOTFS_DIR/etc/NetworkManager/conf.d/wifi-iwd.conf"
 cat > "$ROOTFS_DIR/etc/NetworkManager/conf.d/wifi.conf" <<'EOF'
+[connection]
+wifi.cloned-mac-address=preserve
+
 [device]
 wifi.backend=wpa_supplicant
+wifi.scan-rand-mac-address=no
 EOF
 case "$DE_NAME" in
     gnome) enable_unit gdm.service ;;
