@@ -8,10 +8,12 @@ Boot is Mu-Silicium UEFI, a FAT EFI system partition, an ext4 boot filesystem, a
 | --- | --- | --- |
 | `silicium.img` | `boot_a` | 96 MB |
 | `endeavouros_esp.raw` | `pstoredump` | 128 MB, FAT16, 4096-byte sectors |
-| `endeavouros_boot.raw` | `linuxboot` | 1 GiB, label `boot` |
-| `endeavouros_rootfs.raw` | `arch` | 100 GB partition, image is the installed tree plus spare room, label `eos-lapis` |
+| `endeavouros_boot.raw` | `lenovocust` | 256 MiB, label `boot`. The stock volume is 300 MiB |
+| `endeavouros_linuxboot.raw` | `linuxboot` | 1 GiB, the same filesystem grown. Multiboot only |
+| `endeavouros_rootfs.raw` | `userdata`, or `LINUX_NAME` for multiboot | image is the installed tree plus spare room, label `eos-lapis` |
+| `vbmeta_stock.img` | `vbmeta_a` | signed stock vbmeta, the same bytes as `vbmeta_b`, written with verity and verification off |
 
-`flash.sh` writes those four partitions and leaves slot B, `userdata`, and `vbmeta` alone. Slot B is the Android boot. It does not call `set_active`. That clears the successful flag, and this bootloader then treats a vbmeta mismatch as fatal. The tablet needs to already be on slot A. `flash-multiboot.sh` asks for the boot slot and the rootfs partition name, and switches slots only when the requested slot is not already active.
+`flash.sh` is the single-boot path. It writes `boot_a`, `pstoredump`, `lenovocust`, and `userdata`, erases `dtbo_a`, and writes `vbmeta_stock.img` to `vbmeta_a` with verity and verification disabled. `flash-multiboot.sh` writes `endeavouros_linuxboot.raw` to `linuxboot`, asks for `LINUX_NAME`, and writes the root image there instead of `userdata`. Neither script writes `dtbo_b`, `vbmeta_b`, or slot B, and neither calls `set_active`.
 
 GRUB loads `/Image` and `/dtbs/qcom/sm8650-lenovo-tb520fu.dtb` from the boot filesystem. The menu is `\EFI\BOOT\grub.cfg` on the EFI partition: `search --set=root --label boot`, then `linux /Image` and `devicetree`. The kernel is `linux-lapis`. It mounts the root named on its command line. The root line in `/etc/fstab` is `defaults,x-systemd.growfs`. On first boot systemd grows that filesystem to the partition, the same way the Pipa image fills its root partition.
 
@@ -47,8 +49,10 @@ Mount that repo into the container with another `-v` in the Makefile, or publish
 Each archive contains:
 
 - `silicium.img`
+- `vbmeta_stock.img`
 - `endeavouros_esp.raw`
 - `endeavouros_boot.raw`
+- `endeavouros_linuxboot.raw`
 - `endeavouros_rootfs.raw`
 - `flash.sh`
 - `flash-multiboot.sh`
@@ -57,7 +61,7 @@ Each archive contains:
 
 ## First boot
 
-GNOME runs `gnome-initial-setup`. Plasma uses the login screen. Root login is locked; SSH accepts the `tb520fu-host` key as root. Hostname is `lapis`. USB networking comes from `lapis-configs`.
+GNOME runs `gnome-initial-setup`. Plasma signs in once as root and asks for a user account, then reboots to SDDM. Until that account exists, the greeter accepts `root` / `root`. Afterward root is locked again. SSH accepts the `tb520fu-host` key as root. Hostname starts as `lapis`. USB networking comes from `lapis-configs`.
 
 ## Status
 
