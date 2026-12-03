@@ -9,6 +9,7 @@ gwenview
 haruna
 kate
 kcalc
+kdialog
 kde-cli-tools
 kde-gtk-config
 kdeconnect
@@ -38,6 +39,7 @@ plasma-workspace
 powerdevil
 print-manager
 qt6-imageformats
+qt6-virtualkeyboard
 sddm-kcm
 tesseract-data-eng
 spectacle

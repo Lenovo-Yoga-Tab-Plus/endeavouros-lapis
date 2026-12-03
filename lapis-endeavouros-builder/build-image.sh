@@ -4,7 +4,8 @@
 # The boot path matches the running tablet:
 #   boot_a       Mu-Silicium UEFI (Linux). Slot B stays the Android boot.
 #   pstoredump   FAT16 EFI system partition (4096-byte sectors)
-#   linuxboot    ext4 partition labeled "boot" (kernel, DTB, GRUB config)
+#   lenovocust   256 MiB ext4, label "boot" (single boot)
+#   linuxboot    1 GiB ext4, same filesystem grown (multiboot)
 #   arch         ext4 root filesystem labeled "eos-lapis"
 # GRUB loads the linux-lapis Image, the Dracut initramfs, and the board DTB.
 # The kernel package does not build that initramfs. Dracut does, inside this
@@ -68,9 +69,14 @@ fi
 BUILD_GIT_REV="${BUILD_GIT_REV:-unknown}"
 SILICIUM_IMG="$(pwd)/silicium.img"
 SILICIUM_SHA256="665927da2bcc072b96968992549e6a16d4f6903d5d1213068f8322bf9c5f57ab"
+VBMETA_IMG="$(pwd)/vbmeta_stock.img"
+VBMETA_SHA256="96240b003af4ad2fac963d6bff5727e5d9eca271f422cc28659010dcfa1cc594"
 EFI_TEMPLATE="$(pwd)/efi-template"
 ESP_SIZE_MB=128
-BOOT_SIZE_MB=1024
+# lenovocust is 300 MiB. The files are about 105 MiB, so the single-boot
+# image is 256 MiB. Multiboot keeps a 1 GiB copy for linuxboot.
+BOOT_SIZE_MB=256
+LINUXBOOT_SIZE_MB=1024
 
 cleanup() {
     if mountpoint -q "$ROOTFS_DIR/boot" 2>/dev/null; then
@@ -93,6 +99,11 @@ if [ ! -f "$SILICIUM_IMG" ]; then
     exit 1
 fi
 echo "$SILICIUM_SHA256  $SILICIUM_IMG" | sha256sum -c -
+if [ ! -f "$VBMETA_IMG" ]; then
+    echo "Missing stock vbmeta: $VBMETA_IMG" >&2
+    exit 1
+fi
+echo "$VBMETA_SHA256  $VBMETA_IMG" | sha256sum -c -
 if [ ! -f "$EFI_TEMPLATE/EFI/BOOT/BOOTAA64.EFI" ]; then
     echo "Missing GRUB binary: $EFI_TEMPLATE/EFI/BOOT/BOOTAA64.EFI" >&2
     exit 1
@@ -232,7 +243,7 @@ done
 
 case "$DE_NAME" in
     gnome) REQUIRED=(lapis-metapkg lapis-fingerprint fprintd lapis-dracut lapis-grub-config dracut waydroid linux-firmware-qcom linux-firmware-atheros networkmanager bluez bluez-utils openssh firefox python gnome-shell gdm plymouth pipewire) ;;
-    plasma) REQUIRED=(lapis-metapkg lapis-fingerprint fprintd lapis-dracut lapis-grub-config dracut waydroid linux-firmware-qcom linux-firmware-atheros networkmanager bluez bluez-utils openssh firefox python plasma-desktop sddm plymouth pipewire) ;;
+    plasma) REQUIRED=(lapis-metapkg lapis-fingerprint fprintd lapis-dracut lapis-grub-config dracut waydroid linux-firmware-qcom linux-firmware-atheros networkmanager bluez bluez-utils openssh firefox python plasma-desktop sddm kdialog plymouth pipewire) ;;
 esac
 for pkg in archlinuxarm-keyring endeavouros-keyring "${REQUIRED[@]}"; do
     if ! printf '%s\n' "${AVAILABLE[@]}" | grep -qx "$pkg"; then
@@ -318,6 +329,55 @@ echo "### Staging kernel, Wi-Fi firmware, sensors, and boot services..."
 export LAPIS_PORT_TREE="$PORT"
 "$SCRIPT_DIR/stage-lapis-hardware.sh" "$ROOTFS_DIR"
 
+# Plasma has no gnome-initial-setup. SDDM would otherwise sit on a greeter
+# with every account locked. Autologin root once, ask for a user, then lock
+# root again. Until that finishes, the greeter accepts root/root.
+install_plasma_firstboot() {
+    local session_file session_name=""
+    for session_file in \
+        "$ROOTFS_DIR/usr/share/wayland-sessions/plasma.desktop" \
+        "$ROOTFS_DIR/usr/share/wayland-sessions/plasmawayland.desktop" \
+        "$ROOTFS_DIR/usr/share/xsessions/plasma.desktop"
+    do
+        if [ -f "$session_file" ]; then
+            session_name="$(basename "$session_file" .desktop)"
+            break
+        fi
+    done
+    if [ -z "$session_name" ]; then
+        echo "Plasma session desktop file was not installed" >&2
+        exit 1
+    fi
+    if [ ! -x "$ROOTFS_DIR/usr/bin/kdialog" ]; then
+        echo "kdialog is not installed" >&2
+        exit 1
+    fi
+    install -Dm755 "$SCRIPT_DIR/plasma-firstboot.sh" \
+        "$ROOTFS_DIR/usr/local/bin/lapis-firstboot-setup"
+    install -d "$ROOTFS_DIR/etc/sddm.conf.d" \
+        "$ROOTFS_DIR/var/lib/lapis-firstboot" \
+        "$ROOTFS_DIR/root/.config/autostart"
+    cat > "$ROOTFS_DIR/etc/sddm.conf.d/99-firstboot-autologin.conf" <<EOF
+[Autologin]
+User=root
+Session=$session_name
+Relogin=false
+
+[Users]
+MinimumUid=0
+HideUsers=
+EOF
+    cat > "$ROOTFS_DIR/root/.config/autostart/lapis-firstboot-setup.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=EndeavourOS Lapis First Boot Setup
+Exec=sh -lc 'sleep 3; exec /usr/local/bin/lapis-firstboot-setup'
+NoDisplay=true
+EOF
+    : > "$ROOTFS_DIR/var/lib/lapis-firstboot/needs-setup"
+    printf '%s\n' 'root:root' | arch-chroot "$ROOTFS_DIR" chpasswd
+}
+
 enable_unit() {
     arch-chroot "$ROOTFS_DIR" systemctl enable "$1"
 }
@@ -341,6 +401,34 @@ case "$DE_NAME" in
 KWIN_IM_SHOW_ALWAYS=1
 PLASMA_KEYBOARD_USE_QT_LAYOUTS=1
 EOF
+        # The panel is 2944x1840 at about 270 dpi. The greeter runs under
+        # weston, which does not pick up that size, so the login UI draws at
+        # 1x. Scale 2 matches plymouth and the Plasma default.
+        # VirtualKeyboardMode=2 keeps the on-screen keyboard available when
+        # the folio keyboard is attached.
+        mkdir -p "$ROOTFS_DIR/etc/sddm.conf.d" "$ROOTFS_DIR/etc/xdg"
+        cat > "$ROOTFS_DIR/etc/xdg/kwinrc" <<'EOF'
+[Wayland]
+InputMethod=/usr/share/applications/org.kde.plasma.keyboard.desktop
+VirtualKeyboardMode=2
+EOF
+        cat > "$ROOTFS_DIR/etc/sddm.conf.d/20-lapis-display.conf" <<'EOF'
+[General]
+InputMethod=qtvirtualkeyboard
+GreeterEnvironment=QT_SCALE_FACTOR=2,QT_IM_MODULE=qtvirtualkeyboard,QT_VIRTUALKEYBOARD_DESKTOP_DISABLE=0
+
+[Wayland]
+EnableHiDPI=false
+
+[X11]
+EnableHiDPI=false
+EOF
+        touch "$ROOTFS_DIR/etc/environment"
+        grep -q '^KWIN_IM_SHOW_ALWAYS=' "$ROOTFS_DIR/etc/environment" ||
+            printf '%s\n' 'KWIN_IM_SHOW_ALWAYS=1' >> "$ROOTFS_DIR/etc/environment"
+        grep -q '^PLASMA_KEYBOARD_USE_QT_LAYOUTS=' "$ROOTFS_DIR/etc/environment" ||
+            printf '%s\n' 'PLASMA_KEYBOARD_USE_QT_LAYOUTS=1' >> "$ROOTFS_DIR/etc/environment"
+        install_plasma_firstboot
         ;;
 esac
 enable_unit bluetooth.service
@@ -526,6 +614,12 @@ printf '%s\n' "$CMDLINE" > "$BOOT_MNT/cmdline.txt"
 write_boot_grub_cfg "$BOOT_MNT/grub2/grub.cfg"
 umount "$BOOT_MNT"
 
+echo "### Growing the multiboot boot filesystem to 1 GiB..."
+cp "$OUT/endeavouros_boot.raw" "$OUT/endeavouros_linuxboot.raw"
+truncate -s "${LINUXBOOT_SIZE_MB}M" "$OUT/endeavouros_linuxboot.raw"
+e2fsck -f -y "$OUT/endeavouros_linuxboot.raw" || [ "$?" -le 1 ]
+resize2fs "$OUT/endeavouros_linuxboot.raw"
+
 echo "### Creating the EFI system partition..."
 truncate -s "${ESP_SIZE_MB}M" "$OUT/endeavouros_esp.raw"
 # pstoredump is a 128M FAT16 volume with 4096-byte sectors.
@@ -557,6 +651,7 @@ umount "$IMAGE_MNT"
 
 echo "### Packing the release archive..."
 cp "$SILICIUM_IMG" "$OUT/silicium.img"
+cp "$VBMETA_IMG" "$OUT/vbmeta_stock.img"
 cat > "$OUT/BUILDINFO.txt" <<EOF
 desktop=$DE_NAME
 date=$DATE
@@ -574,71 +669,73 @@ EOF
 
 cat > "$OUT/flash.sh" <<'EOF'
 #!/usr/bin/env bash
-# Flash EndeavourOS onto the Linux slot.
-# Slot B, userdata, and vbmeta are left alone.
+# Single boot. The root image replaces userdata.
+# The boot filesystem goes to the stock lenovocust volume, not linuxboot.
+# Verification flags are written only on vbmeta_a. dtbo_b and slot B stay.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-echo "Lenovo Yoga Tab Plus (lapis) flasher"
+echo "Lenovo Yoga Tab Plus (lapis) — single boot"
 echo "  silicium.img           -> boot_a"
 echo "  endeavouros_esp.raw    -> pstoredump"
-echo "  endeavouros_boot.raw   -> linuxboot"
-echo "  endeavouros_rootfs.raw -> arch"
+echo "  endeavouros_boot.raw   -> lenovocust"
+echo "  endeavouros_rootfs.raw -> userdata"
+echo "  erase dtbo_a"
+echo "  vbmeta_stock.img       -> vbmeta_a, verity and verification off"
 echo
-echo "Linux is slot A. Slot B is the Android boot and is not written."
-echo "userdata and vbmeta are not written."
-echo "The active slot is left as it is. set_active would clear the successful flag."
+echo "Slot B, dtbo_b, vbmeta_b, and linuxboot are not written."
 read -r -p "Type yes to flash: " answer
 [ "$answer" = "yes" ] || { echo "Cancelled."; exit 1; }
 
 fastboot devices | grep -q . || { echo "No fastboot device." >&2; exit 1; }
 fastboot flash boot_a silicium.img
 fastboot flash pstoredump endeavouros_esp.raw
-fastboot flash linuxboot endeavouros_boot.raw
-fastboot flash arch endeavouros_rootfs.raw
-fastboot reboot
+fastboot flash lenovocust endeavouros_boot.raw
+fastboot flash userdata endeavouros_rootfs.raw
+fastboot erase dtbo_a
+fastboot --disable-verity --disable-verification flash vbmeta_a vbmeta_stock.img
 EOF
 
 cat > "$OUT/flash-multiboot.sh" <<'EOF'
 #!/usr/bin/env bash
-# Flash the Linux slot. The EFI and kernel partitions stay on pstoredump
-# and linuxboot. Slot B stays the Android boot.
+# Multiboot. The root image goes to LINUX_NAME from sgdisk -c.
+# userdata is not written. The boot filesystem goes to linuxboot.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-echo "Boot slot: boot_a (Linux). Slot B is the Android boot and is not written."
-BOOT_PART=boot_a
-
-read -r -p "Rootfs partition name [arch]: " ROOT_PART
-ROOT_PART="${ROOT_PART:-arch}"
+read -r -p "Rootfs partition name (LINUX_NAME): " ROOT_PART
+[ -n "$ROOT_PART" ] || { echo "A partition name is required." >&2; exit 1; }
 case "$ROOT_PART" in
-    userdata|boot_a|boot_b|vbmeta|vbmeta_a|vbmeta_b|persist|fsg|modemst1|modemst2|xbl|xbl_a|xbl_b|abl|abl_a|abl_b)
+    *[!a-z0-9_]*)
+        echo "Use a short lowercase name." >&2
+        exit 1
+        ;;
+    userdata|linuxboot|lenovocust|pstoredump|boot|boot_a|boot_b|dtbo|dtbo_a|dtbo_b|vbmeta|vbmeta_a|vbmeta_b|vbmeta_system|vbmeta_system_a|vbmeta_system_b|persist|fsg|fsc|modemst1|modemst2|metadata|super|xbl|xbl_a|xbl_b|abl|abl_a|abl_b)
         echo "$ROOT_PART is not a Linux rootfs target." >&2
         exit 1
         ;;
 esac
 
 echo
-echo "  silicium.img           -> $BOOT_PART"
+echo "Lenovo Yoga Tab Plus (lapis) — multiboot"
+echo "  silicium.img           -> boot_a"
 echo "  endeavouros_esp.raw    -> pstoredump"
-echo "  endeavouros_boot.raw   -> linuxboot"
+echo "  endeavouros_linuxboot.raw -> linuxboot"
 echo "  endeavouros_rootfs.raw -> $ROOT_PART"
+echo "  erase dtbo_a"
+echo "  vbmeta_stock.img       -> vbmeta_a, verity and verification off"
+echo
+echo "userdata is not written. Slot B, dtbo_b, vbmeta_b, and lenovocust are not written."
 read -r -p "Type yes to flash: " answer
 [ "$answer" = "yes" ] || { echo "Cancelled."; exit 1; }
 
 fastboot devices | grep -q . || { echo "No fastboot device." >&2; exit 1; }
-fastboot flash "$BOOT_PART" silicium.img
+fastboot flash boot_a silicium.img
 fastboot flash pstoredump endeavouros_esp.raw
-fastboot flash linuxboot endeavouros_boot.raw
+fastboot flash linuxboot endeavouros_linuxboot.raw
 fastboot flash "$ROOT_PART" endeavouros_rootfs.raw
-CURRENT="$(fastboot getvar current-slot 2>&1 | sed -n 's/^current-slot: //p')"
-WANTED="${BOOT_PART#boot_}"
-if [ "$CURRENT" != "$WANTED" ]; then
-    echo "Switching the active slot from ${CURRENT:-unknown} to $WANTED."
-    echo "set_active clears the successful flag."
-    fastboot set_active "$WANTED"
-fi
-fastboot reboot
+fastboot erase dtbo_a
+fastboot --disable-verity --disable-verification flash vbmeta_a vbmeta_stock.img
 EOF
 chmod +x "$OUT/flash.sh" "$OUT/flash-multiboot.sh"
 
@@ -646,8 +743,10 @@ chmod +x "$OUT/flash.sh" "$OUT/flash-multiboot.sh"
     cd "$OUT"
     sha256sum \
         silicium.img \
+        vbmeta_stock.img \
         endeavouros_esp.raw \
         endeavouros_boot.raw \
+        endeavouros_linuxboot.raw \
         endeavouros_rootfs.raw \
         flash.sh \
         flash-multiboot.sh \
