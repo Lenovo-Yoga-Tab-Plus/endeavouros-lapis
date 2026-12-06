@@ -13,7 +13,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 FIRMWARE_RAW="${FIRMWARE_RAW:-$PORT/downstream/firmware_raw}"
 ATH12K_BOARD="${ATH12K_BOARD:-$PORT/initramfs_build/mini_stage/lib/wlan-sets/bdf/generic.bin}"
-SSH_PUBKEY="${SSH_PUBKEY:-}"
+
+# Public images leave this unset. A local maintainer build sets it to 1.
+case "${LAPIS_INSTALL_SSH_KEY:-}" in
+    1|yes|YES|true|TRUE|Yes) INSTALL_SSH_KEY=1 ;;
+    *) INSTALL_SSH_KEY=0 ;;
+esac
+if [ "$INSTALL_SSH_KEY" -eq 1 ]; then
+    SSH_PUBKEY="${SSH_PUBKEY:-}"
+fi
 
 require() {
     if [ ! -e "$1" ]; then
@@ -22,12 +30,25 @@ require() {
     fi
 }
 
+require_firmware() {
+    local rel="$1"
+    local label="$2"
+    local base="$ROOTFS/usr/lib/firmware/$rel"
+    if [ -f "$base" ] || [ -f "${base}.xz" ] || [ -f "${base}.zst" ]; then
+        return 0
+    fi
+    echo "missing ${label}: ${base}" >&2
+    exit 1
+}
+
 require "$FIRMWARE_RAW/dsp/adsp" "ADSP sensor libraries"
 require "$FIRMWARE_RAW/vendor/etc_sensors/config" "sensor config"
 require "$FIRMWARE_RAW/vendor/etc_sensors/sns_reg_config" "sensor registry config"
 require "$FIRMWARE_RAW/persist_cal/sensors/registry/sns_reg_version" "sensor calibration"
 require "$ATH12K_BOARD" "generic ath12k board file"
-require "$SSH_PUBKEY" "USB ssh public key"
+if [ "$INSTALL_SSH_KEY" -eq 1 ]; then
+    require "$SSH_PUBKEY" "USB ssh public key"
+fi
 
 echo "### Installing the ath12k board file..."
 mkdir -p "$ROOTFS/usr/lib/lapis"
@@ -78,11 +99,19 @@ if [ ! -d "$SENSOR/sensors/persist/registry/registry" ]; then
     echo "sensor registry is missing the nested registry directory" >&2
     exit 1
 fi
+require "$SENSOR/dsp/adsp/sns_tppe.so" "ADSP sensor library sns_tppe.so"
 
-echo "### Installing boot and login files..."
+echo "### Checking panel and DSP firmware..."
+require_firmware novatek/novatek_ts_tianma_fw.bin "Tianma touch firmware"
+require_firmware novatek/novatek_ts_boe_fw.bin "BOE touch firmware"
+require_firmware qcom/sm8650/lenovo/tb520fu/adsp.mbn "ADSP firmware"
+require_firmware qcom/sm8650/lenovo/tb520fu/cdsp.mbn "CDSP firmware"
+
 # mark-boot-successful.service ships in lapis-utils and is enabled there.
-
-install -Dm600 "$SSH_PUBKEY" "$ROOTFS/root/.ssh/authorized_keys"
-chmod 700 "$ROOTFS/root/.ssh"
+if [ "$INSTALL_SSH_KEY" -eq 1 ]; then
+    echo "### Installing the maintainer SSH key..."
+    install -Dm600 "$SSH_PUBKEY" "$ROOTFS/root/.ssh/authorized_keys"
+    chmod 700 "$ROOTFS/root/.ssh"
+fi
 
 echo "Staged Wi-Fi firmware and sensors"

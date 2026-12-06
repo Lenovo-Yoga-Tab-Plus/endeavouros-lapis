@@ -15,13 +15,17 @@ Boot is Mu-Silicium UEFI, a FAT EFI system partition, an ext4 boot filesystem, a
 
 `flash.sh` is the single-boot path. It writes `boot_a`, `pstoredump`, `lenovocust`, and `userdata`, erases `dtbo_a`, and writes `vbmeta_stock.img` to `vbmeta_a` with verity and verification disabled. `flash-multiboot.sh` writes `endeavouros_linuxboot.raw` to `linuxboot`, asks for `LINUX_NAME`, and writes the root image there instead of `userdata`. Neither script writes `dtbo_b`, `vbmeta_b`, or slot B, and neither calls `set_active`.
 
+Both scripts require one fastboot device, `product: lapis`, and a readable `current-slot`. Single boot stops unless that slot is A, because it writes `userdata` and does not switch slots. When `SHA256SUMS` is in the same directory, the hashes are checked before anything is written. `flash-multiboot.sh` also refuses bootloader partitions (`vendor_boot`, `init_boot`, `recovery`, `misc`, `tz`, `hyp`, `aop`, `uefi`, `keymaster`, `devcfg`, `modem`, `dsp`, `frp`, `ddr`, `devinfo`, `logfs`, `splash`, and the names it already refused).
+
+`lenovocust` and `linuxboot` are both labeled `boot`. If the other volume is present, the script stops until you type that partition name to confirm it is not still labeled `boot`. A previous install left the other label in place if you did not relabel it. From a recovery shell, `e2label /dev/block/by-name/lenovocust bootold` (or `linuxboot`) clears the collision. GRUB and `/etc/fstab` mount the first filesystem labeled `boot`.
+
 GRUB loads `/Image` and `/dtbs/qcom/sm8650-lenovo-tb520fu.dtb` from the boot filesystem. The menu is `\EFI\BOOT\grub.cfg` on the EFI partition: `search --set=root --label boot`, then `linux /Image` and `devicetree`. The kernel is `linux-lapis`. It mounts the root named on its command line. The root line in `/etc/fstab` is `defaults,x-systemd.growfs`. On first boot systemd grows that filesystem to the partition, the same way the Pipa image fills its root partition.
 
 ```
 root=LABEL=eos-lapis rw rootwait console=tty0 quiet splash plymouth.force-scale=2 mem_sleep_default=s2idle
 ```
 
-The image installs the EndeavourOS desktop for the selected session, the base group, the EndeavourOS apps, and Firefox. It also stages the ath12k `tb520fu/` firmware layout with the generic board file, the SSC sensor root, `qrtr-ns`, and the hexagonrpcd build that serves that root. `sshd` is enabled, and the tablet SSH public key is installed for root. A oneshot runs `lapis-slot mark-successful` after boot.
+The image installs the EndeavourOS desktop for the selected session, the base group, the EndeavourOS apps, and Firefox. It also stages the ath12k `tb520fu/` firmware layout with the generic board file, the SSC sensor root, `qrtr-ns`, and the hexagonrpcd build that serves that root. `sshd` is not enabled, and the maintainer SSH key is not installed. Set `LAPIS_INSTALL_SSH_KEY=1` for a local build that should accept that key as root. A oneshot runs `lapis-slot mark-successful` after boot.
 
 The Silicium image in `lapis-endeavouros-builder/silicium.img` is the RELEASE build that boots this tablet. The GRUB binary in `efi-template/EFI/BOOT/BOOTAA64.EFI` is the one on the tablet's EFI system partition.
 
@@ -29,7 +33,7 @@ The Silicium image in `lapis-endeavouros-builder/silicium.img` is the RELEASE bu
 
 `lapis-pkgs` has to be built and reachable first. The default repo URL is `https://lenovo-yoga-tab-plus.github.io/lapis-pkgs/repo/`.
 
-The build reads a TB520FU checkout when one sits next to this repo. A clone on its own uses `port/`, which already has the sensor dump, `qrtr-ns`, `hexagonrpcd`, the generic ath12k board file. Set `LAPIS_PORT_TREE` to use a different checkout. The kernel comes from the `linux-lapis` package.
+The build reads a TB520FU checkout when one sits next to this repo. A clone on its own uses `port/`, which already has the sensor dump, `qrtr-ns`, `hexagonrpcd`, the generic ath12k board file. Set `LAPIS_PORT_TREE` to use a different checkout. The kernel comes from the `linux-lapis` package. The key file stays in the tree for a maintainer build; it is installed only when `LAPIS_INSTALL_SSH_KEY=1`.
 
 ```bash
 make builder
@@ -61,7 +65,7 @@ Each archive contains:
 
 ## First boot
 
-GNOME runs `gnome-initial-setup`. Plasma signs in once as root and asks for a user account, then reboots to SDDM. Until that account exists, the greeter accepts `root` / `root`. Afterward root is locked again. SSH accepts the `tb520fu-host` key as root. Hostname starts as `lapis`. USB networking comes from `lapis-configs`.
+GNOME runs `gnome-initial-setup`. Plasma signs in once as root and asks for a user account, then reboots to SDDM. Until that account exists, the greeter accepts `root` / `root`. Cancelling the Plasma dialog closes that session. If the session cannot be closed, root is locked and the autologin is removed. After a finished setup, root is locked again. Root SSH is off unless the image was built with `LAPIS_INSTALL_SSH_KEY=1`. Hostname starts as `lapis`. USB networking comes from `lapis-usb-gadget` and `10-usb0.network` (`172.16.42.1/24` via systemd-networkd).
 
 ## Status
 

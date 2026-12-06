@@ -20,6 +20,9 @@ Environment variables:
   LAPIS_REPO_URL    Pacman repo URL (default: the lapis-pkgs Pages site)
   LAPIS_REPO_NAME   Pacman repo section name (default: lapis-pkgs)
   BUILD_GIT_REV     Git revision stamped into build metadata
+  LAPIS_INSTALL_SSH_KEY
+                    Set to 1 to install the maintainer SSH key for root and
+                    enable sshd. Public and CI images leave this unset.
 EOF
 }
 
@@ -67,6 +70,18 @@ if [ -z "${LAPIS_REPO_URL:-}" ]; then
     LAPIS_REPO_URL="https://lenovo-yoga-tab-plus.github.io/lapis-pkgs/repo/"
 fi
 BUILD_GIT_REV="${BUILD_GIT_REV:-unknown}"
+case "${LAPIS_INSTALL_SSH_KEY:-}" in
+    1|yes|YES|true|TRUE|Yes)
+        INSTALL_SSH_KEY=1
+        SSH_KEY_STAMP=yes
+        export LAPIS_INSTALL_SSH_KEY=1
+        ;;
+    *)
+        INSTALL_SSH_KEY=0
+        SSH_KEY_STAMP=no
+        unset LAPIS_INSTALL_SSH_KEY
+        ;;
+esac
 SILICIUM_IMG="$(pwd)/silicium.img"
 SILICIUM_SHA256="665927da2bcc072b96968992549e6a16d4f6903d5d1213068f8322bf9c5f57ab"
 VBMETA_IMG="$(pwd)/vbmeta_stock.img"
@@ -161,8 +176,9 @@ read_pkg_list() {
 # pacstrap verifies packages with this container's keyring. The image only
 # populates Arch Linux ARM, so EndeavourOS signatures stop at "unknown trust"
 # (manuel's signing key A367FB01AE54040E and the archive key 003DB8B0CB23504F).
-# These three files are endeavouros-keyring 20231222-1, pinned to the hashes
-# in that package.
+# These three files are endeavouros-keyring 20231222-1. The URL is commit
+# fb072574 (the 2023-12-20 key update that matches these hashes), not main.
+KEYRING_COMMIT="fb072574416a6a43be77b0fc6c99102c71f50f44"
 trust_endeavouros_keys() {
     local dir
     dir="$(mktemp -d)"
@@ -175,7 +191,7 @@ cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0
 EOF
         while read -r _ file; do
             wget -q -O "$dir/$file" --user-agent=lapis \
-                "https://raw.githubusercontent.com/endeavouros-team/keyring/main/$file"
+                "https://raw.githubusercontent.com/endeavouros-team/keyring/${KEYRING_COMMIT}/$file"
         done < "$dir/sums"
         (
             cd "$dir"
@@ -262,20 +278,8 @@ printf '%s\n' "$CMDLINE" > "$ROOTFS_DIR/boot/cmdline.txt"
 printf 'lapis placeholder initramfs\n' | gzip -c > "$ROOTFS_DIR/boot/initramfs.img"
 
 echo "### Bootstrapping rootfs with pacstrap (${#AVAILABLE[@]} packages)..."
-# lapis-configs 1.1-16 ships plymouthd.conf, which plymouth also owns.
-# pacman --overwrite does not allow two packages in the same transaction to
-# claim that path. Install plymouth first, then these two against it.
-# 1.1-17 stops packaging the file; this stays safe either way.
-PACSTRAP_PACKAGES=()
-DEFERRED_PACKAGES=()
-for pkg in "${AVAILABLE[@]}"; do
-    case "$pkg" in
-        lapis-configs|lapis-metapkg) DEFERRED_PACKAGES+=("$pkg") ;;
-        *) PACSTRAP_PACKAGES+=("$pkg") ;;
-    esac
-done
 attempt=1
-while ! pacstrap -C "$PACMAN_CONF" -KGM "$ROOTFS_DIR" "${PACSTRAP_PACKAGES[@]}"; do
+while ! pacstrap -C "$PACMAN_CONF" -KGM "$ROOTFS_DIR" "${AVAILABLE[@]}"; do
     if [ "$attempt" -ge 5 ]; then
         echo "Failed to install packages to new root" >&2
         exit 1
@@ -284,16 +288,20 @@ while ! pacstrap -C "$PACMAN_CONF" -KGM "$ROOTFS_DIR" "${PACSTRAP_PACKAGES[@]}";
     attempt=$((attempt + 1))
     sleep 20
 done
-if [ ${#DEFERRED_PACKAGES[@]} -gt 0 ]; then
-    echo "### Installing ${DEFERRED_PACKAGES[*]} after Plymouth..."
-    pacman --config "$PACMAN_CONF" -r "$ROOTFS_DIR" -S --noconfirm \
-        --overwrite '/etc/plymouth/plymouthd.conf' --overwrite '*/plymouthd.conf' \
-        "${DEFERRED_PACKAGES[@]}"
-fi
 echo "### Installing packager keys into the rootfs..."
 arch-chroot "$ROOTFS_DIR" pacman-key --populate archlinuxarm endeavouros
 
-cp "$PACMAN_CONF" "$ROOTFS_DIR/etc/pacman.conf"
+# The container conf turns sandboxing off and pins one EndeavourOS mirror so
+# this build can run. The image uses the mirrorlist package instead.
+awk '
+    /^DisableSandbox$/ { next }
+    /^#CheckSpace$/ { print "CheckSpace"; next }
+    /^Server = https:\/\/mirror\.moson\.org\/endeavouros\/repo\// {
+        print "Include = /etc/pacman.d/endeavouros-mirrorlist"
+        next
+    }
+    { print }
+' "$PACMAN_CONF" > "$ROOTFS_DIR/etc/pacman.conf"
 printf '%s\n' lapis > "$ROOTFS_DIR/etc/hostname"
 cat > "$ROOTFS_DIR/etc/hosts" <<'EOF'
 127.0.0.1 localhost
@@ -320,9 +328,6 @@ LABEL=$ESP_LABEL     /boot/efi vfat defaults,nofail,x-systemd.device-timeout=10 
 EOF
 echo "%wheel ALL=(ALL:ALL) ALL" > "$ROOTFS_DIR/etc/sudoers.d/wheel"
 chmod 0440 "$ROOTFS_DIR/etc/sudoers.d/wheel"
-mkdir -p "$ROOTFS_DIR/etc/ssh/sshd_config.d"
-printf '%s\n' 'PermitRootLogin prohibit-password' \
-    > "$ROOTFS_DIR/etc/ssh/sshd_config.d/lapis-root.conf"
 arch-chroot "$ROOTFS_DIR" passwd -l root
 
 echo "### Staging kernel, Wi-Fi firmware, sensors, and boot services..."
@@ -381,6 +386,19 @@ EOF
 enable_unit() {
     arch-chroot "$ROOTFS_DIR" systemctl enable "$1"
 }
+unit_installed() {
+    local unit="$1"
+    [ -e "$ROOTFS_DIR/usr/lib/systemd/system/$unit" ] ||
+        [ -e "$ROOTFS_DIR/etc/systemd/system/$unit" ]
+}
+enable_if_installed() {
+    local unit="$1"
+    if unit_installed "$unit"; then
+        enable_unit "$unit"
+        return 0
+    fi
+    echo "gap: $unit is not installed, so it was not enabled" >&2
+}
 enable_unit NetworkManager.service
 mkdir -p "$ROOTFS_DIR/etc/NetworkManager/conf.d"
 rm -f "$ROOTFS_DIR/etc/NetworkManager/conf.d/wifi-iwd.conf"
@@ -432,7 +450,12 @@ EOF
         ;;
 esac
 enable_unit bluetooth.service
-enable_unit sshd.service
+if [ "$INSTALL_SSH_KEY" -eq 1 ]; then
+    mkdir -p "$ROOTFS_DIR/etc/ssh/sshd_config.d"
+    printf '%s\n' 'PermitRootLogin prohibit-password' \
+        > "$ROOTFS_DIR/etc/ssh/sshd_config.d/lapis-root.conf"
+    enable_unit sshd.service
+fi
 enable_unit qrtr-ns.service
 enable_unit hexagonrpcd-adsp-sensorspd.service
 enable_unit lapis-ssc-resume.service
@@ -445,6 +468,36 @@ enable_unit mark-boot-successful.service
 enable_unit lapis-hardware-mac.service
 # lapis-tablet-mode removed; pogo driver reports SW_TABLET_MODE.
 enable_unit mnt-persist.mount
+# 10-usb0.network assigns 172.16.42.1/24 only when networkd is running.
+# NetworkManager keeps Wi-Fi. The packaged 20-wlan.network would take those
+# interfaces once networkd starts, so the image replaces that match.
+enable_if_installed lapis-usb-gadget.service
+enable_if_installed lapis-adbd.service
+if unit_installed systemd-networkd.service; then
+    enable_unit systemd-networkd.service
+    if [ -f "$ROOTFS_DIR/usr/lib/systemd/network/10-usb0.network" ]; then
+        mkdir -p "$ROOTFS_DIR/etc/NetworkManager/conf.d"
+        cat > "$ROOTFS_DIR/etc/NetworkManager/conf.d/99-lapis-usb0.conf" <<'EOF'
+[keyfile]
+unmanaged-devices+=interface-name:usb0
+EOF
+    else
+        echo "gap: 10-usb0.network is not installed, so usb0 gets no IPv4" >&2
+    fi
+    if [ -f "$ROOTFS_DIR/usr/lib/systemd/network/20-wlan.network" ]; then
+        mkdir -p "$ROOTFS_DIR/etc/systemd/network"
+        cat > "$ROOTFS_DIR/etc/systemd/network/20-wlan.network" <<'EOF'
+# Replaces the packaged wl* match. NetworkManager owns Wi-Fi.
+[Match]
+Name=lapis-wlan-held-by-networkmanager
+
+[Network]
+DHCP=no
+EOF
+    fi
+else
+    echo "gap: systemd-networkd.service is not installed, so it was not enabled" >&2
+fi
 
 KERNEL="$ROOTFS_DIR/boot/Image"
 DTB="$ROOTFS_DIR/boot/dtbs/qcom/$DTB_NAME"
@@ -635,6 +688,17 @@ echo "### Creating the root filesystem image..."
 # are already compressed, so they inflate du and barely shrink in the zip.
 rm -rf "$ROOTFS_DIR/var/cache/pacman/pkg"
 install -d -m 0755 "$ROOTFS_DIR/var/cache/pacman/pkg"
+rm -f "$ROOTFS_DIR/var/lib/systemd/random-seed" "$ROOTFS_DIR/etc/machine-id"
+: > "$ROOTFS_DIR/etc/machine-id"
+chmod 0644 "$ROOTFS_DIR/etc/machine-id"
+if [ -e "$ROOTFS_DIR/var/lib/dbus/machine-id" ] &&
+    [ ! -L "$ROOTFS_DIR/var/lib/dbus/machine-id" ]; then
+    rm -f "$ROOTFS_DIR/var/lib/dbus/machine-id"
+fi
+if [ ! -e "$ROOTFS_DIR/var/lib/dbus/machine-id" ]; then
+    mkdir -p "$ROOTFS_DIR/var/lib/dbus"
+    ln -s /etc/machine-id "$ROOTFS_DIR/var/lib/dbus/machine-id"
+fi
 # Same sizing as the pipa image: the file is the installed tree plus a
 # little spare room. x-systemd.growfs in fstab grows it to the partition
 # on first boot, so the image is not the size of the arch partition.
@@ -646,6 +710,7 @@ MKE2FS_DEVICE_SECTSIZE=4096 MKE2FS_DEVICE_PHYS_SECTSIZE=4096 \
     mkfs.ext4 -F -L "$ROOTFS_LABEL" -b 4096 "$OUT/endeavouros_rootfs.raw"
 mount -o loop "$OUT/endeavouros_rootfs.raw" "$IMAGE_MNT"
 rsync -aHAX --exclude '/tmp/*' --exclude '/var/cache/pacman/pkg/*' \
+    --exclude '/boot/*' \
     "$ROOTFS_DIR/" "$IMAGE_MNT/"
 umount "$IMAGE_MNT"
 
@@ -663,17 +728,115 @@ boot_label=$BOOT_LABEL
 esp_label=$ESP_LABEL
 repo=$LAPIS_REPO_URL
 cmdline=$CMDLINE
+ssh_key=$SSH_KEY_STAMP
 packages=${#AVAILABLE[@]}
 skipped=${SKIPPED[*]:-none}
 EOF
 
-cat > "$OUT/flash.sh" <<'EOF'
+# Shared fastboot checks. Quoted so the generated scripts keep their own
+# variables. Neither script switches slots or rewrites the LUN 4 GPT.
+FLASH_PREFLIGHT="$(cat <<'EOF'
+fastboot_var() {
+    local name="$1" line
+    line="$(fastboot getvar "$name" 2>&1 | tr -d '\r' | sed 's/^(bootloader) //' || true)"
+    printf '%s\n' "$line" | awk -v name="$name" 'index($0, name ":") == 1 {
+        sub("^" name ":[[:space:]]*", "")
+        gsub(/[[:space:]]/, "")
+        print
+        exit
+    }'
+}
+
+one_fastboot_device() {
+    local count
+    count="$(fastboot devices 2>/dev/null | awk 'NF >= 2 && $2 == "fastboot" { n++ } END { print n + 0 }' || true)"
+    count="${count:-0}"
+    if [ "$count" -ne 1 ]; then
+        echo "Need exactly one fastboot device, found ${count}." >&2
+        fastboot devices >&2 || true
+        exit 1
+    fi
+}
+
+require_product() {
+    local product
+    product="$(fastboot_var product)"
+    if [ "$product" != "lapis" ]; then
+        echo "Refusing to flash: product is '${product:-unknown}', expected lapis." >&2
+        exit 1
+    fi
+}
+
+require_slot_a() {
+    local slot
+    slot="$(fastboot_var current-slot)"
+    if [ "$slot" != "a" ]; then
+        echo "Refusing to flash: current-slot is '${slot:-unknown}', not a." >&2
+        echo "This script writes userdata and does not switch slots." >&2
+        echo "On slot B that would replace Android data while the tablet still boots Android." >&2
+        exit 1
+    fi
+}
+
+require_known_slot() {
+    local slot
+    slot="$(fastboot_var current-slot)"
+    case "$slot" in
+        a|b)
+            echo "current-slot is ${slot}."
+            ;;
+        *)
+            echo "Refusing to flash: current-slot is '${slot:-unknown}'." >&2
+            exit 1
+            ;;
+    esac
+}
+
+verify_sums() {
+    if [ ! -f SHA256SUMS ]; then
+        echo "SHA256SUMS is not present; not checking file hashes."
+        return 0
+    fi
+    sha256sum -c SHA256SUMS
+}
+
+# lenovocust (single boot) and linuxboot (multiboot) are both labeled boot.
+# Flashing one does not clear the other. Refuse until the operator confirms
+# the other volume is not still labeled boot.
+refuse_boot_label_collision() {
+    local other="$1" size answer
+    size="$(fastboot_var "partition-size:${other}")"
+    case "$size" in
+        ''|0|0x0|0x00000000|0x0000000000000000) return 0 ;;
+    esac
+    echo "${other} is present. This image is also labeled boot, and ${other} is not rewritten." >&2
+    echo "If ${other} is still labeled boot, GRUB and fstab can mount the wrong partition." >&2
+    echo "Relabel it to bootold (e2label) or erase it before rebooting." >&2
+    read -r -p "Type ${other} to confirm it is not labeled boot: " answer
+    if [ "$answer" != "$other" ]; then
+        echo "Cancelled." >&2
+        exit 1
+    fi
+}
+EOF
+)"
+
+cat > "$OUT/flash.sh" <<EOF
 #!/usr/bin/env bash
 # Single boot. The root image replaces userdata.
 # The boot filesystem goes to the stock lenovocust volume, not linuxboot.
 # Verification flags are written only on vbmeta_a. dtbo_b and slot B stay.
+# This script does not switch slots.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "\$(dirname "\$0")"
+
+${FLASH_PREFLIGHT}
+
+one_fastboot_device
+require_product
+require_slot_a
+verify_sums
+refuse_boot_label_collision linuxboot
 
 echo "Lenovo Yoga Tab Plus (lapis) — single boot"
 echo "  silicium.img           -> boot_a"
@@ -685,9 +848,8 @@ echo "  vbmeta_stock.img       -> vbmeta_a, verity and verification off"
 echo
 echo "Slot B, dtbo_b, vbmeta_b, and linuxboot are not written."
 read -r -p "Type yes to flash: " answer
-[ "$answer" = "yes" ] || { echo "Cancelled."; exit 1; }
+[ "\$answer" = "yes" ] || { echo "Cancelled."; exit 1; }
 
-fastboot devices | grep -q . || { echo "No fastboot device." >&2; exit 1; }
 fastboot flash boot_a silicium.img
 fastboot flash pstoredump endeavouros_esp.raw
 fastboot flash lenovocust endeavouros_boot.raw
@@ -696,44 +858,53 @@ fastboot erase dtbo_a
 fastboot --disable-verity --disable-verification flash vbmeta_a vbmeta_stock.img
 EOF
 
-cat > "$OUT/flash-multiboot.sh" <<'EOF'
+cat > "$OUT/flash-multiboot.sh" <<EOF
 #!/usr/bin/env bash
 # Multiboot. The root image goes to LINUX_NAME from sgdisk -c.
 # userdata is not written. The boot filesystem goes to linuxboot.
+# This script does not switch slots.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "\$(dirname "\$0")"
+
+${FLASH_PREFLIGHT}
 
 read -r -p "Rootfs partition name (LINUX_NAME): " ROOT_PART
-[ -n "$ROOT_PART" ] || { echo "A partition name is required." >&2; exit 1; }
-case "$ROOT_PART" in
+[ -n "\$ROOT_PART" ] || { echo "A partition name is required." >&2; exit 1; }
+case "\$ROOT_PART" in
     *[!a-z0-9_]*)
         echo "Use a short lowercase name." >&2
         exit 1
         ;;
-    userdata|linuxboot|lenovocust|pstoredump|boot|boot_a|boot_b|dtbo|dtbo_a|dtbo_b|vbmeta|vbmeta_a|vbmeta_b|vbmeta_system|vbmeta_system_a|vbmeta_system_b|persist|fsg|fsc|modemst1|modemst2|metadata|super|xbl|xbl_a|xbl_b|abl|abl_a|abl_b)
-        echo "$ROOT_PART is not a Linux rootfs target." >&2
+    userdata|linuxboot|lenovocust|pstoredump|boot|boot_a|boot_b|dtbo|dtbo_a|dtbo_b|vbmeta|vbmeta_a|vbmeta_b|vbmeta_system|vbmeta_system_a|vbmeta_system_b|persist|fsg|fsc|modemst1|modemst2|metadata|super|xbl|xbl_a|xbl_b|abl|abl_a|abl_b|\\
+vendor_boot*|init_boot*|recovery*|misc|tz*|hyp*|aop*|uefi*|keymaster*|devcfg*|modem*|dsp*|frp|ddr|devinfo|logfs|splash)
+        echo "\$ROOT_PART is not a Linux rootfs target." >&2
         exit 1
         ;;
 esac
+
+one_fastboot_device
+require_product
+require_known_slot
+verify_sums
+refuse_boot_label_collision lenovocust
 
 echo
 echo "Lenovo Yoga Tab Plus (lapis) — multiboot"
 echo "  silicium.img           -> boot_a"
 echo "  endeavouros_esp.raw    -> pstoredump"
 echo "  endeavouros_linuxboot.raw -> linuxboot"
-echo "  endeavouros_rootfs.raw -> $ROOT_PART"
+echo "  endeavouros_rootfs.raw -> \$ROOT_PART"
 echo "  erase dtbo_a"
 echo "  vbmeta_stock.img       -> vbmeta_a, verity and verification off"
 echo
 echo "userdata is not written. Slot B, dtbo_b, vbmeta_b, and lenovocust are not written."
 read -r -p "Type yes to flash: " answer
-[ "$answer" = "yes" ] || { echo "Cancelled."; exit 1; }
+[ "\$answer" = "yes" ] || { echo "Cancelled."; exit 1; }
 
-fastboot devices | grep -q . || { echo "No fastboot device." >&2; exit 1; }
 fastboot flash boot_a silicium.img
 fastboot flash pstoredump endeavouros_esp.raw
 fastboot flash linuxboot endeavouros_linuxboot.raw
-fastboot flash "$ROOT_PART" endeavouros_rootfs.raw
+fastboot flash "\$ROOT_PART" endeavouros_rootfs.raw
 fastboot erase dtbo_a
 fastboot --disable-verity --disable-verification flash vbmeta_a vbmeta_stock.img
 EOF

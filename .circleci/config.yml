@@ -38,6 +38,7 @@ jobs:
                     exit 1
                   fi
                   mkdir -p images
+                  # Do not pass LAPIS_INSTALL_SSH_KEY. Release images leave sshd off.
                   docker run --rm --privileged \
                     -v "$PWD/images:/build/images" \
                     -v "$PORT_TREE:/port:ro" \
@@ -58,6 +59,7 @@ jobs:
                     exit 1
                   fi
                   mkdir -p images
+                  # Do not pass LAPIS_INSTALL_SSH_KEY. Release images leave sshd off.
                   docker run --rm --privileged \
                     -v "$PWD/images:/build/images" \
                     -v "$PORT_TREE:/port:ro" \

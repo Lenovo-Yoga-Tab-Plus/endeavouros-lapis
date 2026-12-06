@@ -1,6 +1,9 @@
 #!/bin/sh
 # First Plasma boot on lapis. SDDM has autologged root so this dialog can
 # create the real account. Root is locked again before the reboot.
+# Cancelling closes this session instead of leaving the root desktop open.
+# If the session cannot be closed, root is locked and autologin is removed,
+# the same way a finished setup locks the account.
 set -eu
 
 TITLE="EndeavourOS Lapis Setup"
@@ -82,13 +85,31 @@ valid_hostname() {
     printf '%s' "$1" | grep -Eq '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
 }
 
+abort_setup() {
+    session="${XDG_SESSION_ID:-}"
+    if command -v loginctl >/dev/null 2>&1; then
+        if [ -n "$session" ]; then
+            loginctl lock-session "$session" || true
+            if loginctl terminate-session "$session"; then
+                exit 1
+            fi
+        else
+            loginctl lock-session || true
+        fi
+    fi
+    passwd -l root
+    rm -f "$SDDM_FIRSTBOOT" "$AUTOSTART_FILE" "$SENTINEL"
+    systemctl reboot
+    exit 1
+}
+
 prompt_info "Welcome to EndeavourOS for the Lenovo Yoga Tab Plus.
 
-This first boot creates your user account, then reboots to the login screen. Root is locked again afterward. SSH still accepts the tablet key as root, and your user can use sudo." || exit 0
+This first boot creates your user account, then reboots to the login screen. Root is locked again afterward, and your user can use sudo." || abort_setup
 
 while :; do
-    fullname="$(prompt_optional_text "Full name (optional):" "")" || exit 0
-    username="$(prompt_required_text "Username:" "")" || exit 0
+    fullname="$(prompt_optional_text "Full name (optional):" "")" || abort_setup
+    username="$(prompt_required_text "Username:" "")" || abort_setup
     username="$(printf '%s' "$username" | tr '[:upper:]' '[:lower:]')"
     if ! valid_username "$username"; then
         prompt_error "Invalid username."
@@ -98,13 +119,13 @@ while :; do
         prompt_error "User '$username' already exists."
         continue
     fi
-    hostname="$(prompt_required_text "Hostname:" "$DEFAULT_HOSTNAME")" || exit 0
+    hostname="$(prompt_required_text "Hostname:" "$DEFAULT_HOSTNAME")" || abort_setup
     hostname="$(printf '%s' "$hostname" | tr '[:upper:]' '[:lower:]')"
     if ! valid_hostname "$hostname"; then
         prompt_error "Invalid hostname."
         continue
     fi
-    password="$(prompt_password "Password for $username:")" || exit 0
+    password="$(prompt_password "Password for $username:")" || abort_setup
     break
 done
 
