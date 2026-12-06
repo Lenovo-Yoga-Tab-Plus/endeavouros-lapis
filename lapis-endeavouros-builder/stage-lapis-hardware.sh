@@ -19,8 +19,9 @@ case "${LAPIS_INSTALL_SSH_KEY:-}" in
     1|yes|YES|true|TRUE|Yes) INSTALL_SSH_KEY=1 ;;
     *) INSTALL_SSH_KEY=0 ;;
 esac
-if [ "$INSTALL_SSH_KEY" -eq 1 ]; then
-    SSH_PUBKEY="${SSH_PUBKEY:-}"
+if [ "$INSTALL_SSH_KEY" -eq 1 ] && [ -z "${SSH_PUBKEY:-}" ]; then
+    echo "LAPIS_INSTALL_SSH_KEY=1 requires SSH_PUBKEY" >&2
+    exit 1
 fi
 
 require() {

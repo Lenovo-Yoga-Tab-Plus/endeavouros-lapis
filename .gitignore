@@ -3,3 +3,4 @@ images/
 *.log
 *.raw
 work-*/
+port/keys/

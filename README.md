@@ -33,7 +33,7 @@ The Silicium image in `lapis-endeavouros-builder/silicium.img` is the RELEASE bu
 
 `lapis-pkgs` has to be built and reachable first. The default repo URL is `https://lenovo-yoga-tab-plus.github.io/lapis-pkgs/repo/`.
 
-The build reads a TB520FU checkout when one sits next to this repo. A clone on its own uses `port/`, which already has the sensor dump, `qrtr-ns`, `hexagonrpcd`, the generic ath12k board file. Set `LAPIS_PORT_TREE` to use a different checkout. The kernel comes from the `linux-lapis` package. The key file stays in the tree for a maintainer build; it is installed only when `LAPIS_INSTALL_SSH_KEY=1`.
+The build reads a TB520FU checkout when one sits next to this repo. A clone on its own uses `port/`, which already has the sensor dump, `qrtr-ns`, `hexagonrpcd`, and the generic ath12k board file. Set `LAPIS_PORT_TREE` to use a different checkout. The kernel comes from the `linux-lapis` package. A local build that should accept root SSH sets `LAPIS_INSTALL_SSH_KEY=1` and `SSH_PUBKEY` to a public key path visible inside the builder. No key is stored in this repository.
 
 ```bash
 make builder

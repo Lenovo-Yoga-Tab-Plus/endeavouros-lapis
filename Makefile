@@ -21,6 +21,7 @@ DOCKER_RUN := docker run --rm --privileged \
 	-e LAPIS_REPO_URL="$(LAPIS_REPO_URL)" \
 	-e LAPIS_REPO_NAME="$(LAPIS_REPO_NAME)" \
 	-e LAPIS_INSTALL_SSH_KEY="$(LAPIS_INSTALL_SSH_KEY)" \
+	-e SSH_PUBKEY="$(SSH_PUBKEY)" \
 	-e LAPIS_PORT_TREE=/port \
 	$(BUILDER_IMAGE)
 
@@ -46,7 +47,8 @@ help:
 	@echo "  LAPIS_REPO_NAME    Override the lapis-pkgs repo section name"
 	@echo "  LAPIS_PORT_TREE    TB520FU checkout (sensors and firmware). Default: a sibling checkout, or port/"
 	@echo "  BUILD_GIT_REV      Git revision stamped into build metadata"
-	@echo "  LAPIS_INSTALL_SSH_KEY  Set to 1 to install the maintainer SSH key and enable sshd"
+	@echo "  LAPIS_INSTALL_SSH_KEY  Set to 1 to install SSH_PUBKEY for root and enable sshd"
+	@echo "  SSH_PUBKEY         Public key path visible inside the builder. Required with LAPIS_INSTALL_SSH_KEY=1"
 
 check-docker:
 	@command -v docker >/dev/null || { echo "docker is required but not installed."; exit 1; }
