@@ -619,14 +619,10 @@ if [ "$INITRAMFS_BYTES" -gt 50331648 ]; then
 fi
 INITRAMFS="$ROOTFS_DIR/boot/initramfs.img"
 
-# This is the menu that booted the installed system. It lives on the EFI
-# partition. GRUB selects the ext4 volume labeled "boot", then loads /Image,
-# the Dracut initramfs, and the board DTB from there. There is no configfile
-# chain. Dracut mounts root=LABEL=eos-lapis.
-# Android starts \EFI\ANDROID\boot.efi with the linux command. This GRUB
-# image has no chainloader command, and linux loads an EFI application.
-# That loader enters the stock kernel with the MMU off. A fresh image
-# does not contain the Android payload.
+# This is the menu that boots the installed system. It lives on the EFI
+# partition and on the boot partition. GRUB selects the ext4 volume labeled
+# "boot", then loads /Image, the Dracut initramfs, and the board DTB from
+# there. There is no configfile chain. Dracut mounts root=LABEL=eos-lapis.
 write_boot_grub_cfg() {
     cat > "$1" <<EOF
 search --no-floppy --set=root --label $BOOT_LABEL
@@ -634,16 +630,11 @@ set timeout=15
 set timeout_style=menu
 set default=0
 
-menuentry 'Linux' {
+menuentry 'EndeavourOS' {
   search --no-floppy --set=root --label $BOOT_LABEL
   linux /Image $CMDLINE
   devicetree /dtbs/qcom/$DTB_NAME
   initrd /initramfs.img
-}
-
-menuentry 'Android' {
-  search --no-floppy --set=root --file /EFI/ANDROID/boot.efi
-  linux /EFI/ANDROID/boot.efi
 }
 EOF
 }
