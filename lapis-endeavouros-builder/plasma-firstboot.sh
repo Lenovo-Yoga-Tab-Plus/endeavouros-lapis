@@ -1,9 +1,9 @@
 #!/bin/sh
 # First Plasma boot on lapis. SDDM has autologged root so this dialog can
 # create the real account. Root is locked again before the reboot.
-# Cancelling closes this session instead of leaving the root desktop open.
-# If the session cannot be closed, root is locked and autologin is removed,
-# the same way a finished setup locks the account.
+# Cancelling closes this session instead of leaving the root desktop open,
+# while keeping first-boot intact so the tablet cannot be locked out with
+# zero regular users.
 set -eu
 
 TITLE="EndeavourOS Lapis Setup"
@@ -77,6 +77,13 @@ prompt_password() {
     done
 }
 
+valid_fullname() {
+    if printf '%s' "$1" | LC_ALL=C grep -q '[[:cntrl:]:]'; then
+        return 1
+    fi
+    return 0
+}
+
 valid_username() {
     printf '%s' "$1" | grep -Eq '^[a-z_][a-z0-9_-]*[$]?$'
 }
@@ -97,9 +104,15 @@ abort_setup() {
             loginctl lock-session || true
         fi
     fi
-    passwd -l root
-    rm -f "$SDDM_FIRSTBOOT" "$AUTOSTART_FILE" "$SENTINEL"
-    systemctl reboot
+    # Never lock root or remove first-boot files here: if no regular user
+    # exists yet, locking root would make the tablet impossible to log into.
+    # Restart SDDM to tear down the root desktop cleanly; fall back to reboot.
+    if command -v systemctl >/dev/null 2>&1; then
+        if systemctl restart --no-block sddm.service; then
+            exit 1
+        fi
+        systemctl reboot || true
+    fi
     exit 1
 }
 
@@ -109,6 +122,10 @@ This first boot creates your user account, then reboots to the login screen. Roo
 
 while :; do
     fullname="$(prompt_optional_text "Full name (optional):" "")" || abort_setup
+    if [ -n "$fullname" ] && ! valid_fullname "$fullname"; then
+        prompt_error "Full name cannot contain ':' or control characters."
+        continue
+    fi
     username="$(prompt_required_text "Username:" "")" || abort_setup
     username="$(printf '%s' "$username" | tr '[:upper:]' '[:lower:]')"
     if ! valid_username "$username"; then
