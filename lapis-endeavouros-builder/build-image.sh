@@ -5,7 +5,7 @@
 #   boot_a       Mu-Silicium UEFI (Linux). Slot B stays the Android boot.
 #   pstoredump   FAT16 EFI system partition (4096-byte sectors)
 #   lenovocust   256 MiB ext4, label "boot" (single boot)
-#   linuxboot    1 GiB ext4, same filesystem grown (multiboot)
+#   linuxboot    1 GiB ext4, label "linuxboot", distinct UUID (multiboot)
 #   arch         ext4 root filesystem labeled "eos-lapis"
 # GRUB loads the linux-lapis Image, the Dracut initramfs, and the board DTB.
 # The kernel package does not build that initramfs. Dracut does, inside this
@@ -58,11 +58,13 @@ IMAGE_NAME="endeavouros-lapis-${DE_NAME}-${DATE}"
 OUT="$IMAGES_DIR/$IMAGE_NAME"
 ROOTFS_LABEL="eos-lapis"
 BOOT_LABEL="boot"
+LINUXBOOT_LABEL="linuxboot"
 ESP_LABEL="EOSLAPIS"
 DTB_NAME="sm8650-lenovo-tb520fu.dtb"
 # Firmware leaves the panel and USB clocks running. They have to stay that way
 # or the panel goes blank as soon as the kernel boots past GRUB.
-CMDLINE="root=LABEL=$ROOTFS_LABEL rw rootwait console=tty0 quiet splash plymouth.force-scale=2 mem_sleep_default=s2idle qcom_scm.drop_uefi_rpmb_listener=1"
+CMDLINE="root=LABEL=$ROOTFS_LABEL rw rootwait boot=LABEL=$BOOT_LABEL console=tty0 quiet splash plymouth.force-scale=2 mem_sleep_default=s2idle qcom_scm.drop_uefi_rpmb_listener=1"
+MULTIBOOT_CMDLINE="root=LABEL=$ROOTFS_LABEL rw rootwait boot=LABEL=$LINUXBOOT_LABEL console=tty0 quiet splash plymouth.force-scale=2 mem_sleep_default=s2idle qcom_scm.drop_uefi_rpmb_listener=1"
 if [ -z "${LAPIS_REPO_NAME:-}" ]; then
     LAPIS_REPO_NAME="lapis-pkgs"
 fi
@@ -131,19 +133,45 @@ echo "### Preparing pacman configuration..."
 cp /etc/pacman.conf "$PACMAN_CONF"
 sed -i '/^DisableSandbox$/d' "$PACMAN_CONF"
 sed -i '/^\[options\]$/a DisableSandbox' "$PACMAN_CONF"
+# Pacman resolves duplicate package names from the first repository listed.
+# Prepend [$LAPIS_REPO_NAME] above [core] so patched packages such as libcamera
+# are never shadowed by [extra].
+awk -v repo="$LAPIS_REPO_NAME" -v url="$LAPIS_REPO_URL" '
+    /^\[core\]$/ && !inserted {
+        print "[" repo "]"
+        print "SigLevel = Optional TrustAll"
+        print "Server = " url
+        print ""
+        inserted = 1
+    }
+    { print }
+    END {
+        if (!inserted) {
+            exit 1
+        }
+    }
+' "$PACMAN_CONF" > "${PACMAN_CONF}.tmp"
+mv "${PACMAN_CONF}.tmp" "$PACMAN_CONF"
 # An external downloader runs as pacman's DownloadUser and cannot write
 # /var/lib/pacman/sync. Keep pacman's own client. GitHub Pages still returns
 # 503 often enough that the sync and the install are retried below.
-cat <<EOF >> "$PACMAN_CONF"
-
-[$LAPIS_REPO_NAME]
-SigLevel = Optional TrustAll
-Server = $LAPIS_REPO_URL
+cat <<'EOF' >> "$PACMAN_CONF"
 
 [endeavouros]
 SigLevel = Required DatabaseOptional
-Server = https://mirror.moson.org/endeavouros/repo/\$repo/\$arch
+Server = https://mirror.moson.org/endeavouros/repo/$repo/$arch
 EOF
+
+assert_lapis_repo_priority() {
+    local conf="$1" lapis_line core_line
+    lapis_line="$(grep -n -m1 -F "[${LAPIS_REPO_NAME}]" "$conf" | cut -d: -f1 || true)"
+    core_line="$(grep -n -m1 -F "[core]" "$conf" | cut -d: -f1 || true)"
+    if [ -z "$lapis_line" ] || [ -z "$core_line" ] || [ "$lapis_line" -ge "$core_line" ]; then
+        echo "[$LAPIS_REPO_NAME] must appear above [core] in $conf" >&2
+        exit 1
+    fi
+}
+assert_lapis_repo_priority "$PACMAN_CONF"
 
 BASE_PACKAGES=(
     base sudo nano vim
@@ -152,6 +180,10 @@ BASE_PACKAGES=(
     endeavouros-keyring endeavouros-mirrorlist
     eos-hooks
     alsa-ucm-conf
+    pipewire-libcamera
+    mesa
+    libva-mesa-driver
+    libva-utils
     iptables
     python
     dracut
@@ -258,8 +290,8 @@ for pkg in "${WANTED[@]}"; do
 done
 
 case "$DE_NAME" in
-    gnome) REQUIRED=(lapis-metapkg lapis-fingerprint fprintd lapis-dracut lapis-grub-config dracut waydroid linux-firmware-qcom linux-firmware-atheros networkmanager bluez bluez-utils openssh firefox python gnome-shell gdm plymouth pipewire) ;;
-    plasma) REQUIRED=(lapis-metapkg lapis-fingerprint fprintd lapis-dracut lapis-grub-config dracut waydroid linux-firmware-qcom linux-firmware-atheros networkmanager bluez bluez-utils openssh firefox python plasma-desktop sddm kdialog plymouth pipewire) ;;
+    gnome) REQUIRED=(lapis-metapkg lapis-fingerprint fprintd lapis-dracut lapis-grub-config dracut waydroid linux-firmware-qcom linux-firmware-atheros networkmanager bluez bluez-utils openssh firefox python gnome-shell gdm plymouth pipewire pipewire-libcamera) ;;
+    plasma) REQUIRED=(lapis-metapkg lapis-fingerprint fprintd lapis-dracut lapis-grub-config dracut waydroid linux-firmware-qcom linux-firmware-atheros networkmanager bluez bluez-utils openssh firefox python plasma-desktop sddm kdialog plymouth pipewire pipewire-libcamera) ;;
 esac
 for pkg in archlinuxarm-keyring endeavouros-keyring "${REQUIRED[@]}"; do
     if ! printf '%s\n' "${AVAILABLE[@]}" | grep -qx "$pkg"; then
@@ -267,6 +299,17 @@ for pkg in archlinuxarm-keyring endeavouros-keyring "${REQUIRED[@]}"; do
         exit 1
     fi
 done
+
+LIBCAM_REPO="$(pacman --config "$PACMAN_CONF" -Si libcamera | awk -F': *' '/^Repository/{print $2; exit}')"
+if [ "$LIBCAM_REPO" != "$LAPIS_REPO_NAME" ]; then
+    echo "libcamera resolves to repository '${LIBCAM_REPO:-unknown}', expected '$LAPIS_REPO_NAME'" >&2
+    exit 1
+fi
+LAPIS_LIBCAM_VER="$(pacman --config "$PACMAN_CONF" -Si "${LAPIS_REPO_NAME}/libcamera" | awk -F': *' '/^Version/{print $2; exit}')"
+if [ -z "$LAPIS_LIBCAM_VER" ]; then
+    echo "Unable to determine ${LAPIS_REPO_NAME}/libcamera version" >&2
+    exit 1
+fi
 
 echo "### Trusting EndeavourOS packager keys..."
 trust_endeavouros_keys
@@ -288,6 +331,18 @@ while ! pacstrap -C "$PACMAN_CONF" -KGM "$ROOTFS_DIR" "${AVAILABLE[@]}"; do
     attempt=$((attempt + 1))
     sleep 20
 done
+echo "### Validating installed patched libcamera..."
+INSTALLED_LIBCAM_VER="$(arch-chroot "$ROOTFS_DIR" pacman -Qi libcamera | awk -F': *' '/^Version/{print $2; exit}')"
+INSTALLED_LIBCAM_DESC="$(arch-chroot "$ROOTFS_DIR" pacman -Qi libcamera | awk -F': *' '/^Description/{print $2; exit}')"
+if [ "$INSTALLED_LIBCAM_VER" != "$LAPIS_LIBCAM_VER" ] ||
+    ! printf '%s\n' "$INSTALLED_LIBCAM_DESC" | grep -qiE 'TB520FU|Patched libcamera'; then
+    echo "Installed libcamera does not match patched ${LAPIS_REPO_NAME}/libcamera" >&2
+    echo "  expected version: ${LAPIS_LIBCAM_VER}" >&2
+    echo "  installed version: ${INSTALLED_LIBCAM_VER:-missing}" >&2
+    echo "  installed description: ${INSTALLED_LIBCAM_DESC:-missing}" >&2
+    exit 1
+fi
+
 echo "### Installing packager keys into the rootfs..."
 arch-chroot "$ROOTFS_DIR" pacman-key --populate archlinuxarm endeavouros
 
@@ -302,6 +357,7 @@ awk '
     }
     { print }
 ' "$PACMAN_CONF" > "$ROOTFS_DIR/etc/pacman.conf"
+assert_lapis_repo_priority "$ROOTFS_DIR/etc/pacman.conf"
 printf '%s\n' lapis > "$ROOTFS_DIR/etc/hostname"
 cat > "$ROOTFS_DIR/etc/hosts" <<'EOF'
 127.0.0.1 localhost
@@ -321,11 +377,47 @@ ShowDelay=0
 DeviceTimeout=8
 DeviceScale=2
 EOF
+mkdir -p "$ROOTFS_DIR/etc/systemd/system-generators"
 cat > "$ROOTFS_DIR/etc/fstab" <<EOF
 LABEL=$ROOTFS_LABEL /         ext4 defaults,x-systemd.growfs 0 1
-LABEL=$BOOT_LABEL    /boot     ext4 defaults 0 2
 LABEL=$ESP_LABEL     /boot/efi vfat defaults,nofail,x-systemd.device-timeout=10 0 2
 EOF
+# /boot is not in fstab. lenovocust is LABEL=boot and linuxboot is
+# LABEL=linuxboot. The generator mounts the label GRUB put on the command
+# line (falling back to boot on legacy cmdlines), so a mode switch cannot
+# attach the other boot partition.
+cat > "$ROOTFS_DIR/etc/systemd/system-generators/lapis-boot-mount" <<EOF
+#!/bin/sh
+set -eu
+dest=\${1:?}
+label=
+for arg in \$(cat /proc/cmdline); do
+    case \$arg in
+        boot=LABEL=*) label=\${arg#boot=LABEL=} ;;
+    esac
+done
+if [ -z "\$label" ]; then
+    label=${BOOT_LABEL}
+fi
+case \$label in
+    ${BOOT_LABEL}|${LINUXBOOT_LABEL}) ;;
+    *) exit 0 ;;
+esac
+cat > "\$dest/boot.mount" <<UNIT
+[Unit]
+Description=Lapis boot partition
+Before=local-fs.target
+
+[Mount]
+What=/dev/disk/by-label/\${label}
+Where=/boot
+Type=ext4
+Options=defaults,nofail,x-systemd.device-timeout=10s
+UNIT
+mkdir -p "\$dest/local-fs.target.wants"
+ln -sfn ../boot.mount "\$dest/local-fs.target.wants/boot.mount"
+EOF
+chmod 755 "$ROOTFS_DIR/etc/systemd/system-generators/lapis-boot-mount"
 echo "%wheel ALL=(ALL:ALL) ALL" > "$ROOTFS_DIR/etc/sudoers.d/wheel"
 chmod 0440 "$ROOTFS_DIR/etc/sudoers.d/wheel"
 arch-chroot "$ROOTFS_DIR" passwd -l root
@@ -383,8 +475,63 @@ EOF
     printf '%s\n' 'root:root' | arch-chroot "$ROOTFS_DIR" chpasswd
 }
 
+configure_plasma_fingerprint_pam() {
+    local svc pam_file lib_pam_file
+    if [ ! -f "$ROOTFS_DIR/usr/lib/security/pam_fprintd.so" ]; then
+        echo "pam_fprintd.so is missing from rootfs" >&2
+        exit 1
+    fi
+    mkdir -p "$ROOTFS_DIR/etc/pam.d"
+    for svc in sddm kde; do
+        pam_file="$ROOTFS_DIR/etc/pam.d/$svc"
+        lib_pam_file="$ROOTFS_DIR/usr/lib/pam.d/$svc"
+        if [ ! -f "$pam_file" ] && [ -f "$lib_pam_file" ]; then
+            cp -a "$lib_pam_file" "$pam_file"
+        fi
+        if [ ! -f "$pam_file" ]; then
+            cat > "$pam_file" <<'EOF'
+#%PAM-1.0
+
+auth        include     system-login
+account     include     system-login
+password    include     system-login
+session     include     system-login
+EOF
+        fi
+        if ! grep -q 'pam_fprintd\.so' "$pam_file"; then
+            # Try a typed password first so password login works immediately
+            # (and still unlocks KWallet via system-login), falling back to
+            # pam_fprintd.so when submitted empty; when no fingerprint is
+            # enrolled, pam_fprintd.so returns PAM_AUTHINFO_UNAVAIL and falls
+            # through cleanly to system-login.
+            awk '
+                !inserted && /^[[:space:]]*-?auth[[:space:]]/ {
+                    print "auth        [success=1 new_authtok_reqd=1 default=ignore]  pam_unix.so try_first_pass likeauth"
+                    print "-auth       sufficient                                     pam_fprintd.so"
+                    inserted = 1
+                }
+                { print }
+                END {
+                    if (!inserted) {
+                        exit 1
+                    }
+                }
+            ' "$pam_file" > "${pam_file}.tmp"
+            mv "${pam_file}.tmp" "$pam_file"
+            chmod 0644 "$pam_file"
+        fi
+        if ! grep -q 'pam_fprintd\.so' "$pam_file"; then
+            echo "Failed to configure pam_fprintd.so in /etc/pam.d/$svc" >&2
+            exit 1
+        fi
+    done
+}
+
 enable_unit() {
     arch-chroot "$ROOTFS_DIR" systemctl enable "$1"
+}
+mask_unit() {
+    arch-chroot "$ROOTFS_DIR" systemctl mask "$1"
 }
 unit_installed() {
     local unit="$1"
@@ -400,6 +547,8 @@ enable_if_installed() {
     echo "gap: $unit is not installed, so it was not enabled" >&2
 }
 enable_unit NetworkManager.service
+mask_unit NetworkManager-wait-online.service
+enable_unit systemd-timesyncd.service
 mkdir -p "$ROOTFS_DIR/etc/NetworkManager/conf.d"
 rm -f "$ROOTFS_DIR/etc/NetworkManager/conf.d/wifi-iwd.conf"
 cat > "$ROOTFS_DIR/etc/NetworkManager/conf.d/wifi.conf" <<'EOF'
@@ -446,6 +595,7 @@ EOF
             printf '%s\n' 'KWIN_IM_SHOW_ALWAYS=1' >> "$ROOTFS_DIR/etc/environment"
         grep -q '^PLASMA_KEYBOARD_USE_QT_LAYOUTS=' "$ROOTFS_DIR/etc/environment" ||
             printf '%s\n' 'PLASMA_KEYBOARD_USE_QT_LAYOUTS=1' >> "$ROOTFS_DIR/etc/environment"
+        configure_plasma_fingerprint_pam
         install_plasma_firstboot
         ;;
 esac
@@ -621,26 +771,24 @@ INITRAMFS="$ROOTFS_DIR/boot/initramfs.img"
 
 # This is the menu that boots the installed system. It lives on the EFI
 # partition and on the boot partition. GRUB selects the ext4 volume labeled
-# "boot", then loads /Image, the Dracut initramfs, and the board DTB from
-# there. There is no configfile chain. Dracut mounts root=LABEL=eos-lapis.
+# "boot" (single boot) or "linuxboot" (multiboot), then loads /Image, the
+# Dracut initramfs, and the board DTB from there. There is no configfile chain.
+# Dracut mounts root=LABEL=eos-lapis, and lapis-boot-mount mounts boot=LABEL=...
 write_boot_grub_cfg() {
-    cat > "$1" <<EOF
-search --no-floppy --set=root --label $BOOT_LABEL
+    local out="$1" label="$2" cmdline="$3"
+    cat > "$out" <<EOF
+search --no-floppy --set=root --label $label
 set timeout=15
 set timeout_style=menu
 set default=0
 
 menuentry 'EndeavourOS' {
-  search --no-floppy --set=root --label $BOOT_LABEL
-  linux /Image $CMDLINE
+  search --no-floppy --set=root --label $label
+  linux /Image $cmdline
   devicetree /dtbs/qcom/$DTB_NAME
   initrd /initramfs.img
 }
 EOF
-}
-
-write_esp_grub_cfg() {
-    write_boot_grub_cfg "$1"
 }
 
 echo "### Creating the boot filesystem..."
@@ -655,7 +803,7 @@ cp "$INITRAMFS" "$BOOT_MNT/initramfs.img"
 mkdir -p "$BOOT_MNT/dtbs/qcom" "$BOOT_MNT/grub2"
 cp -a "$ROOTFS_DIR/boot/dtbs/qcom/." "$BOOT_MNT/dtbs/qcom/"
 printf '%s\n' "$CMDLINE" > "$BOOT_MNT/cmdline.txt"
-write_boot_grub_cfg "$BOOT_MNT/grub2/grub.cfg"
+write_boot_grub_cfg "$BOOT_MNT/grub2/grub.cfg" "$BOOT_LABEL" "$CMDLINE"
 umount "$BOOT_MNT"
 
 echo "### Growing the multiboot boot filesystem to 1 GiB..."
@@ -663,6 +811,29 @@ cp "$OUT/endeavouros_boot.raw" "$OUT/endeavouros_linuxboot.raw"
 truncate -s "${LINUXBOOT_SIZE_MB}M" "$OUT/endeavouros_linuxboot.raw"
 e2fsck -f -y "$OUT/endeavouros_linuxboot.raw" || [ "$?" -le 1 ]
 resize2fs "$OUT/endeavouros_linuxboot.raw"
+# lenovocust keeps LABEL=boot. linuxboot gets its own label and UUID so
+# GRUB and lapis-boot-mount cannot open the other partition.
+tune2fs -L "$LINUXBOOT_LABEL" -U random "$OUT/endeavouros_linuxboot.raw"
+mount -o loop "$OUT/endeavouros_linuxboot.raw" "$BOOT_MNT"
+printf '%s\n' "$MULTIBOOT_CMDLINE" > "$BOOT_MNT/cmdline.txt"
+write_boot_grub_cfg "$BOOT_MNT/grub2/grub.cfg" "$LINUXBOOT_LABEL" "$MULTIBOOT_CMDLINE"
+grep -q "boot=LABEL=${LINUXBOOT_LABEL}" "$BOOT_MNT/grub2/grub.cfg"
+grep -q "boot=LABEL=${LINUXBOOT_LABEL}" "$BOOT_MNT/cmdline.txt"
+grep -q -- "--label ${LINUXBOOT_LABEL}" "$BOOT_MNT/grub2/grub.cfg"
+umount "$BOOT_MNT"
+
+boot_label_now="$(blkid -s LABEL -o value "$OUT/endeavouros_boot.raw")"
+linux_label_now="$(blkid -s LABEL -o value "$OUT/endeavouros_linuxboot.raw")"
+if [ "$boot_label_now" != "$BOOT_LABEL" ] || [ "$linux_label_now" != "$LINUXBOOT_LABEL" ]; then
+    echo "ERROR: boot labels are '$boot_label_now' and '$linux_label_now'" >&2
+    exit 1
+fi
+BOOT_FS_UUID="$(blkid -s UUID -o value "$OUT/endeavouros_boot.raw")"
+LINUXBOOT_UUID="$(blkid -s UUID -o value "$OUT/endeavouros_linuxboot.raw")"
+if [ -z "$BOOT_FS_UUID" ] || [ -z "$LINUXBOOT_UUID" ] || [ "$LINUXBOOT_UUID" = "$BOOT_FS_UUID" ]; then
+    echo "ERROR: linuxboot UUID is not distinct from the lenovocust boot UUID" >&2
+    exit 1
+fi
 
 echo "### Creating the EFI system partition..."
 truncate -s "${ESP_SIZE_MB}M" "$OUT/endeavouros_esp.raw"
@@ -671,7 +842,18 @@ mkfs.fat -F 16 -S 4096 -n "$ESP_LABEL" "$OUT/endeavouros_esp.raw"
 mount -o loop "$OUT/endeavouros_esp.raw" "$ESP_MNT"
 mkdir -p "$ESP_MNT/EFI/BOOT"
 cp "$EFI_TEMPLATE/EFI/BOOT/BOOTAA64.EFI" "$ESP_MNT/EFI/BOOT/BOOTAA64.EFI"
-write_esp_grub_cfg "$ESP_MNT/EFI/BOOT/grub.cfg"
+write_boot_grub_cfg "$ESP_MNT/EFI/BOOT/grub.cfg" "$BOOT_LABEL" "$CMDLINE"
+umount "$ESP_MNT"
+
+cp "$OUT/endeavouros_esp.raw" "$OUT/endeavouros_esp_multiboot.raw"
+mount -o loop "$OUT/endeavouros_esp_multiboot.raw" "$ESP_MNT"
+write_boot_grub_cfg "$ESP_MNT/EFI/BOOT/grub.cfg" "$LINUXBOOT_LABEL" "$MULTIBOOT_CMDLINE"
+grep -q -- "--label ${LINUXBOOT_LABEL}" "$ESP_MNT/EFI/BOOT/grub.cfg"
+grep -q "boot=LABEL=${LINUXBOOT_LABEL}" "$ESP_MNT/EFI/BOOT/grub.cfg"
+if grep -q -- "--label ${BOOT_LABEL}" "$ESP_MNT/EFI/BOOT/grub.cfg"; then
+    echo "ERROR: multiboot ESP still searches for LABEL=${BOOT_LABEL}" >&2
+    exit 1
+fi
 umount "$ESP_MNT"
 
 echo "### Creating the root filesystem image..."
@@ -716,9 +898,11 @@ kernel=$KERNVER
 hostname=lapis
 root_label=$ROOTFS_LABEL
 boot_label=$BOOT_LABEL
+linuxboot_label=$LINUXBOOT_LABEL
 esp_label=$ESP_LABEL
 repo=$LAPIS_REPO_URL
 cmdline=$CMDLINE
+multiboot_cmdline=$MULTIBOOT_CMDLINE
 ssh_key=$SSH_KEY_STAMP
 packages=${#AVAILABLE[@]}
 skipped=${SKIPPED[*]:-none}
@@ -731,11 +915,58 @@ fastboot_var() {
     local name="$1" line
     line="$(fastboot getvar "$name" 2>&1 | tr -d '\r' | sed 's/^(bootloader) //' || true)"
     printf '%s\n' "$line" | awk -v name="$name" 'index($0, name ":") == 1 {
-        sub("^" name ":[[:space:]]*", "")
-        gsub(/[[:space:]]/, "")
-        print
+        val = substr($0, length(name) + 2)
+        gsub(/[[:space:]]/, "", val)
+        print val
         exit
     }'
+}
+
+file_size_bytes() {
+    local path="$1"
+    if [ ! -f "$path" ]; then
+        echo "Missing image file: $path" >&2
+        exit 1
+    fi
+    if stat -c '%s' "$path" >/dev/null 2>&1; then
+        stat -c '%s' "$path"
+    else
+        stat -f '%z' "$path"
+    fi
+}
+
+parse_fastboot_size_bytes() {
+    local raw="$1" hex bytes
+    raw="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')"
+    case "$raw" in
+        ''|0|0x0) return 1 ;;
+        0x*) hex="${raw#0x}" ;;
+        *) hex="$raw" ;;
+    esac
+    case "$hex" in
+        ''|*[!0-9a-f]*) return 1 ;;
+    esac
+    bytes="$((16#$hex))"
+    if [ "$bytes" -le 0 ]; then
+        return 1
+    fi
+    printf '%d\n' "$bytes"
+}
+
+require_partition_fits() {
+    local part="$1" image="$2" raw part_bytes img_bytes
+    img_bytes="$(file_size_bytes "$image")"
+    raw="$(fastboot_var "partition-size:${part}")"
+    if ! part_bytes="$(parse_fastboot_size_bytes "$raw")"; then
+        echo "Refusing to flash: partition '${part}' was not found (partition-size:${part}='${raw:-missing}')." >&2
+        echo "Create '${part}' in the GPT first before running flash-multiboot.sh." >&2
+        exit 1
+    fi
+    if [ "$part_bytes" -lt "$img_bytes" ]; then
+        echo "Refusing to flash: '${image}' (${img_bytes} bytes) is larger than partition '${part}' (${part_bytes} bytes)." >&2
+        exit 1
+    fi
+    echo "Verified partition '${part}': ${part_bytes} bytes >= ${img_bytes} bytes (${image})."
 }
 
 one_fastboot_device() {
@@ -791,18 +1022,18 @@ verify_sums() {
     sha256sum -c SHA256SUMS
 }
 
-# lenovocust (single boot) and linuxboot (multiboot) are both labeled boot.
-# Flashing one does not clear the other. Refuse until the operator confirms
-# the other volume is not still labeled boot.
+# Older multiboot images labeled linuxboot as boot. Single-boot lenovocust
+# still uses LABEL=boot, so warn if linuxboot is present and could still carry
+# an old boot label.
 refuse_boot_label_collision() {
     local other="$1" size answer
     size="$(fastboot_var "partition-size:${other}")"
     case "$size" in
         ''|0|0x0|0x00000000|0x0000000000000000) return 0 ;;
     esac
-    echo "${other} is present. This image is also labeled boot, and ${other} is not rewritten." >&2
-    echo "If ${other} is still labeled boot, GRUB and fstab can mount the wrong partition." >&2
-    echo "Relabel it to bootold (e2label) or erase it before rebooting." >&2
+    echo "${other} is present. Single-boot lenovocust is labeled boot, and ${other} is not rewritten." >&2
+    echo "If an older install left ${other} labeled boot, GRUB and lapis-boot-mount can open the wrong partition." >&2
+    echo "Confirm ${other} is labeled linuxboot (or bootold) before rebooting." >&2
     read -r -p "Type ${other} to confirm it is not labeled boot: " answer
     if [ "$answer" != "$other" ]; then
         echo "Cancelled." >&2
@@ -828,6 +1059,10 @@ require_product
 require_slot_a
 verify_sums
 refuse_boot_label_collision linuxboot
+require_partition_fits boot_a silicium.img
+require_partition_fits pstoredump endeavouros_esp.raw
+require_partition_fits lenovocust endeavouros_boot.raw
+require_partition_fits userdata endeavouros_rootfs.raw
 
 echo "Lenovo Yoga Tab Plus (lapis) — single boot"
 echo "  silicium.img           -> boot_a"
@@ -877,23 +1112,26 @@ one_fastboot_device
 require_product
 require_known_slot
 verify_sums
-refuse_boot_label_collision lenovocust
+require_partition_fits boot_a silicium.img
+require_partition_fits pstoredump endeavouros_esp_multiboot.raw
+require_partition_fits linuxboot endeavouros_linuxboot.raw
+require_partition_fits "\$ROOT_PART" endeavouros_rootfs.raw
 
 echo
 echo "Lenovo Yoga Tab Plus (lapis) — multiboot"
-echo "  silicium.img           -> boot_a"
-echo "  endeavouros_esp.raw    -> pstoredump"
-echo "  endeavouros_linuxboot.raw -> linuxboot"
-echo "  endeavouros_rootfs.raw -> \$ROOT_PART"
+echo "  silicium.img                -> boot_a"
+echo "  endeavouros_esp_multiboot.raw -> pstoredump"
+echo "  endeavouros_linuxboot.raw   -> linuxboot"
+echo "  endeavouros_rootfs.raw      -> \$ROOT_PART"
 echo "  erase dtbo_a"
-echo "  vbmeta_stock.img       -> vbmeta_a, verity and verification off"
+echo "  vbmeta_stock.img            -> vbmeta_a, verity and verification off"
 echo
 echo "userdata is not written. Slot B, dtbo_b, vbmeta_b, and lenovocust are not written."
 read -r -p "Type yes to flash: " answer
 [ "\$answer" = "yes" ] || { echo "Cancelled."; exit 1; }
 
 fastboot flash boot_a silicium.img
-fastboot flash pstoredump endeavouros_esp.raw
+fastboot flash pstoredump endeavouros_esp_multiboot.raw
 fastboot flash linuxboot endeavouros_linuxboot.raw
 fastboot flash "\$ROOT_PART" endeavouros_rootfs.raw
 fastboot erase dtbo_a
@@ -907,6 +1145,7 @@ chmod +x "$OUT/flash.sh" "$OUT/flash-multiboot.sh"
         silicium.img \
         vbmeta_stock.img \
         endeavouros_esp.raw \
+        endeavouros_esp_multiboot.raw \
         endeavouros_boot.raw \
         endeavouros_linuxboot.raw \
         endeavouros_rootfs.raw \
