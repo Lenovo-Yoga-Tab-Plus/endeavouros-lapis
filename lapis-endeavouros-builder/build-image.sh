@@ -62,7 +62,7 @@ ESP_LABEL="EOSLAPIS"
 DTB_NAME="sm8650-lenovo-tb520fu.dtb"
 # Firmware leaves the panel and USB clocks running. They have to stay that way
 # or the panel goes blank as soon as the kernel boots past GRUB.
-CMDLINE="root=LABEL=$ROOTFS_LABEL rw rootwait console=tty0 quiet splash plymouth.force-scale=2 mem_sleep_default=s2idle"
+CMDLINE="root=LABEL=$ROOTFS_LABEL rw rootwait console=tty0 quiet splash plymouth.force-scale=2 mem_sleep_default=s2idle qcom_scm.drop_uefi_rpmb_listener=1"
 if [ -z "${LAPIS_REPO_NAME:-}" ]; then
     LAPIS_REPO_NAME="lapis-pkgs"
 fi
