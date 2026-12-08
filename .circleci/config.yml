@@ -50,9 +50,10 @@ jobs:
       - run:
           name: Clean unpacked output and summarize artifacts
           command: |
-            # Remove unpacked raw image directories before artifact upload;
-            # the release ZIP already bundles all images, flash scripts, and SHA256SUMS.
-            find images -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
+            # The builder container creates these as root. Remove the unpacked
+            # directories before artifact upload; the release ZIP already bundles
+            # the images, flash scripts, and SHA256SUMS.
+            sudo find images -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
             echo "Generated images:"
             ls -lh images/*.zip
             for zip in images/*.zip; do
