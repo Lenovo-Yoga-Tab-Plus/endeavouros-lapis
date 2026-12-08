@@ -9,7 +9,11 @@ parameters:
     default: true
 
 jobs:
-  build_images:
+  build_image:
+    parameters:
+      variant:
+        type: enum
+        enum: ["plasma", "gnome"]
     machine:
       image: ubuntu-2204:current
     resource_class: arm.large
@@ -25,53 +29,32 @@ jobs:
           name: Build native ARM builder image
           no_output_timeout: 90m
           command: docker build lapis-endeavouros-builder -t lapis-endeavouros-builder
-      - when:
-          condition: << pipeline.parameters.build_plasma >>
-          steps:
-            - run:
-                name: Build Plasma image
-                no_output_timeout: 180m
-                command: |
-                  PORT_TREE="${LAPIS_PORT_TREE:-$PWD/port}"
-                  if [ ! -d "$PORT_TREE/downstream/firmware_raw" ] || [ ! -x "$PORT_TREE/tools/qrtr/qrtr-ns" ] || [ ! -x "$PORT_TREE/tools/hexagonrpc/build-static/hexagonrpcd" ]; then
-                    echo "LAPIS_PORT_TREE must be the TB520FU checkout with the sensor dump, qrtr-ns, and hexagonrpcd."
-                    exit 1
-                  fi
-                  mkdir -p images
-                  # Do not pass LAPIS_INSTALL_SSH_KEY. Release images leave sshd off.
-                  docker run --rm --privileged \
-                    -v "$PWD/images:/build/images" \
-                    -v "$PORT_TREE:/port:ro" \
-                    -v "/dev:/dev" \
-                    -e "BUILD_GIT_REV=${CIRCLE_SHA1}" \
-                    -e LAPIS_PORT_TREE=/port \
-                    lapis-endeavouros-builder plasma
-      - when:
-          condition: << pipeline.parameters.build_gnome >>
-          steps:
-            - run:
-                name: Build GNOME image
-                no_output_timeout: 180m
-                command: |
-                  PORT_TREE="${LAPIS_PORT_TREE:-$PWD/port}"
-                  if [ ! -d "$PORT_TREE/downstream/firmware_raw" ] || [ ! -x "$PORT_TREE/tools/qrtr/qrtr-ns" ] || [ ! -x "$PORT_TREE/tools/hexagonrpc/build-static/hexagonrpcd" ]; then
-                    echo "LAPIS_PORT_TREE must be the TB520FU checkout with the sensor dump, qrtr-ns, and hexagonrpcd."
-                    exit 1
-                  fi
-                  mkdir -p images
-                  # Do not pass LAPIS_INSTALL_SSH_KEY. Release images leave sshd off.
-                  docker run --rm --privileged \
-                    -v "$PWD/images:/build/images" \
-                    -v "$PORT_TREE:/port:ro" \
-                    -v "/dev:/dev" \
-                    -e "BUILD_GIT_REV=${CIRCLE_SHA1}" \
-                    -e LAPIS_PORT_TREE=/port \
-                    lapis-endeavouros-builder gnome
       - run:
-          name: Summarize build artifacts
+          name: Build << parameters.variant >> image
+          no_output_timeout: 180m
           command: |
+            PORT_TREE="${LAPIS_PORT_TREE:-$PWD/port}"
+            if [ ! -d "$PORT_TREE/downstream/firmware_raw" ] || [ ! -x "$PORT_TREE/tools/qrtr/qrtr-ns" ] || [ ! -x "$PORT_TREE/tools/hexagonrpc/build-static/hexagonrpcd" ]; then
+              echo "LAPIS_PORT_TREE must be the TB520FU checkout with the sensor dump, qrtr-ns, and hexagonrpcd."
+              exit 1
+            fi
+            mkdir -p images
+            # Do not pass LAPIS_INSTALL_SSH_KEY. Release images leave sshd off.
+            docker run --rm --privileged \
+              -v "$PWD/images:/build/images" \
+              -v "$PORT_TREE:/port:ro" \
+              -v "/dev:/dev" \
+              -e "BUILD_GIT_REV=${CIRCLE_SHA1}" \
+              -e LAPIS_PORT_TREE=/port \
+              lapis-endeavouros-builder << parameters.variant >>
+      - run:
+          name: Clean unpacked output and summarize artifacts
+          command: |
+            # Remove unpacked raw image directories before artifact upload;
+            # the release ZIP already bundles all images, flash scripts, and SHA256SUMS.
+            find images -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
             echo "Generated images:"
-            ls -lh images/*.zip 2>/dev/null || true
+            ls -lh images/*.zip
             for zip in images/*.zip; do
               [ -f "$zip" ] || continue
               echo
@@ -82,6 +65,15 @@ jobs:
           path: images
 
 workflows:
-  build:
+  build_plasma:
+    when: << pipeline.parameters.build_plasma >>
     jobs:
-      - build_images
+      - build_image:
+          name: build_plasma
+          variant: plasma
+  build_gnome:
+    when: << pipeline.parameters.build_gnome >>
+    jobs:
+      - build_image:
+          name: build_gnome
+          variant: gnome
