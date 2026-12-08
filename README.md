@@ -8,21 +8,22 @@ Boot is Mu-Silicium UEFI, a FAT EFI system partition, an ext4 boot filesystem, a
 | --- | --- | --- |
 | `silicium.img` | `boot_a` | 96 MB |
 | `endeavouros_esp.raw` | `pstoredump` | 128 MB, FAT16, 4096-byte sectors |
+| `endeavouros_esp_multiboot.raw` | `pstoredump` | Same ESP, pointed at the `linuxboot` filesystem. Multiboot only |
 | `endeavouros_boot.raw` | `lenovocust` | 256 MiB, label `boot`. The stock volume is 300 MiB |
-| `endeavouros_linuxboot.raw` | `linuxboot` | 1 GiB, the same filesystem grown. Multiboot only |
+| `endeavouros_linuxboot.raw` | `linuxboot` | 1 GiB, label `linuxboot`, distinct UUID. Multiboot only |
 | `endeavouros_rootfs.raw` | `userdata`, or `LINUX_NAME` for multiboot | image is the installed tree plus spare room, label `eos-lapis` |
 | `vbmeta_stock.img` | `vbmeta_a` | signed stock vbmeta, the same bytes as `vbmeta_b`, written with verity and verification off |
 
-`flash.sh` is the single-boot path. It writes `boot_a`, `pstoredump`, `lenovocust`, and `userdata`, erases `dtbo_a`, and writes `vbmeta_stock.img` to `vbmeta_a` with verity and verification disabled. `flash-multiboot.sh` writes `endeavouros_linuxboot.raw` to `linuxboot`, asks for `LINUX_NAME`, and writes the root image there instead of `userdata`. Neither script writes `dtbo_b`, `vbmeta_b`, or slot B, and neither calls `set_active`.
+`flash.sh` is the single-boot path. It writes `boot_a`, `pstoredump`, `lenovocust`, and `userdata`, erases `dtbo_a`, and writes `vbmeta_stock.img` to `vbmeta_a` with verity and verification disabled. `flash-multiboot.sh` writes `endeavouros_esp_multiboot.raw` to `pstoredump`, `endeavouros_linuxboot.raw` to `linuxboot`, asks for `LINUX_NAME`, and writes the root image there instead of `userdata`. Neither script writes `dtbo_b`, `vbmeta_b`, or slot B, and neither calls `set_active`.
 
-Both scripts require one fastboot device, `product: lapis`, and a readable `current-slot`. Single boot stops unless that slot is A, because it writes `userdata` and does not switch slots. When `SHA256SUMS` is in the same directory, the hashes are checked before anything is written. `flash-multiboot.sh` also refuses bootloader partitions (`vendor_boot`, `init_boot`, `recovery`, `misc`, `tz`, `hyp`, `aop`, `uefi`, `keymaster`, `devcfg`, `modem`, `dsp`, `frp`, `ddr`, `devinfo`, `logfs`, `splash`, and the names it already refused).
+Both scripts require one fastboot device, `product: lapis`, and a readable `current-slot`. Single boot stops unless that slot is A, because it writes `userdata` and does not switch slots. When `SHA256SUMS` is in the same directory, the hashes are checked before anything is written. `flash-multiboot.sh` also verifies that `boot_a`, `pstoredump`, `linuxboot`, and `LINUX_NAME` exist and are large enough for the images before writing anything, and refuses bootloader partitions (`vendor_boot`, `init_boot`, `recovery`, `misc`, `tz`, `hyp`, `aop`, `uefi`, `keymaster`, `devcfg`, `modem`, `dsp`, `frp`, `ddr`, `devinfo`, `logfs`, `splash`, and the names it already refused).
 
-`lenovocust` and `linuxboot` are both labeled `boot`. If the other volume is present, the script stops until you type that partition name to confirm it is not still labeled `boot`. A previous install left the other label in place if you did not relabel it. From a recovery shell, `e2label /dev/block/by-name/lenovocust bootold` (or `linuxboot`) clears the collision. GRUB and `/etc/fstab` mount the first filesystem labeled `boot`.
+`lenovocust` is labeled `boot`. `linuxboot` is labeled `linuxboot`, with its own filesystem UUID. GRUB on each image searches for its own label, and the `lapis-boot-mount` systemd generator mounts whichever label `boot=LABEL=...` names on the kernel command line.
 
-GRUB loads `/Image` and `/dtbs/qcom/sm8650-lenovo-tb520fu.dtb` from the boot filesystem. The menu is `\EFI\BOOT\grub.cfg` on the EFI partition: `search --set=root --label boot`, then `linux /Image` and `devicetree`. The kernel is `linux-lapis`. It mounts the root named on its command line. The root line in `/etc/fstab` is `defaults,x-systemd.growfs`. On first boot systemd grows that filesystem to the partition, the same way the Pipa image fills its root partition.
+GRUB loads `/Image` and `/dtbs/qcom/sm8650-lenovo-tb520fu.dtb` from the boot filesystem. The menu is `\EFI\BOOT\grub.cfg` on the EFI partition: `search --set=root --label boot` (or `linuxboot` for multiboot), then `linux /Image` and `devicetree`. The kernel is `linux-lapis`. It mounts the root named on its command line. The root line in `/etc/fstab` is `defaults,x-systemd.growfs`. On first boot systemd grows that filesystem to the partition, the same way the Pipa image fills its root partition.
 
 ```
-root=LABEL=eos-lapis rw rootwait console=tty0 quiet splash plymouth.force-scale=2 mem_sleep_default=s2idle qcom_scm.drop_uefi_rpmb_listener=1
+root=LABEL=eos-lapis rw rootwait boot=LABEL=boot console=tty0 quiet splash plymouth.force-scale=2 mem_sleep_default=s2idle qcom_scm.drop_uefi_rpmb_listener=1
 ```
 
 The image installs the EndeavourOS desktop for the selected session, the base group, the EndeavourOS apps, and Firefox. It also stages the ath12k `tb520fu/` firmware layout with the generic board file, the SSC sensor root, `qrtr-ns`, and the hexagonrpcd build that serves that root. `sshd` is not enabled, and the maintainer SSH key is not installed. Set `LAPIS_INSTALL_SSH_KEY=1` for a local build that should accept that key as root. A oneshot runs `lapis-slot mark-successful` after boot.
@@ -55,6 +56,7 @@ Each archive contains:
 - `silicium.img`
 - `vbmeta_stock.img`
 - `endeavouros_esp.raw`
+- `endeavouros_esp_multiboot.raw`
 - `endeavouros_boot.raw`
 - `endeavouros_linuxboot.raw`
 - `endeavouros_rootfs.raw`
@@ -65,7 +67,7 @@ Each archive contains:
 
 ## First boot
 
-GNOME runs `gnome-initial-setup`. Plasma signs in once as root and asks for a user account, then reboots to SDDM. Until that account exists, the greeter accepts `root` / `root`. Cancelling the Plasma dialog closes that session. If the session cannot be closed, root is locked and the autologin is removed. After a finished setup, root is locked again. Root SSH is off unless the image was built with `LAPIS_INSTALL_SSH_KEY=1`. Hostname starts as `lapis`. USB networking comes from `lapis-usb-gadget` and `10-usb0.network` (`172.16.42.1/24` via systemd-networkd).
+GNOME runs `gnome-initial-setup`. Plasma signs in once as root and asks for a user account, then reboots to SDDM. Until that account exists, the greeter accepts `root` / `root`. Cancelling the Plasma dialog closes that session (or restarts SDDM) without locking root so first-boot can still complete. After a finished setup, root is locked again. Root SSH is off unless the image was built with `LAPIS_INSTALL_SSH_KEY=1`. Hostname starts as `lapis`. USB networking comes from `lapis-usb-gadget` and `10-usb0.network` (`172.16.42.1/24` via systemd-networkd).
 
 ## Status
 
