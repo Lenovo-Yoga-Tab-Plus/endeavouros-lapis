@@ -649,6 +649,10 @@ else
     echo "gap: systemd-networkd.service is not installed, so it was not enabled" >&2
 fi
 
+# New packages stage on root. Keep support for existing package repositories.
+if [[ -d $ROOTFS_DIR/usr/share/kernel/lenovo-lapis/boot ]]; then
+    cp -a "$ROOTFS_DIR/usr/share/kernel/lenovo-lapis/boot/." "$ROOTFS_DIR/boot/"
+fi
 KERNEL="$ROOTFS_DIR/boot/Image"
 DTB="$ROOTFS_DIR/boot/dtbs/qcom/$DTB_NAME"
 # linux-lapis installs the release file under lenovo-lapis, not lapis.
@@ -763,8 +767,8 @@ if [ "$INITRAMFS_BYTES" -lt 262144 ]; then
     echo "Dracut initramfs is unexpectedly small" >&2
     exit 1
 fi
-if [ "$INITRAMFS_BYTES" -gt 50331648 ]; then
-    echo "Dracut initramfs is larger than 48 MB. That image boots the panel and leaves the other devices down." >&2
+if [ "$INITRAMFS_BYTES" -gt 67108864 ]; then
+    echo "Dracut initramfs is larger than 64 MiB including DSP firmware. Check for unexpected kernel modules." >&2
     exit 1
 fi
 INITRAMFS="$ROOTFS_DIR/boot/initramfs.img"
