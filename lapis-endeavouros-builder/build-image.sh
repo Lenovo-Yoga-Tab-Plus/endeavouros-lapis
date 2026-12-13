@@ -134,12 +134,14 @@ cp /etc/pacman.conf "$PACMAN_CONF"
 sed -i '/^DisableSandbox$/d' "$PACMAN_CONF"
 sed -i '/^\[options\]$/a DisableSandbox' "$PACMAN_CONF"
 # Pacman resolves duplicate package names from the first repository listed.
-# Prepend [$LAPIS_REPO_NAME] above [core] so patched packages such as libcamera
-# are never shadowed by [extra].
-awk -v repo="$LAPIS_REPO_NAME" -v url="$LAPIS_REPO_URL" '
-    /^\[core\]$/ && !inserted {
+# Place [$LAPIS_REPO_NAME] after [core] and before [extra] so [core] system
+# packages can never be shadowed, while patched [extra] packages such as
+# libcamera still come from [$LAPIS_REPO_NAME].
+LAPIS_REPO_SIGLEVEL="${LAPIS_REPO_SIGLEVEL:-Optional TrustAll}"
+awk -v repo="$LAPIS_REPO_NAME" -v url="$LAPIS_REPO_URL" -v sig="$LAPIS_REPO_SIGLEVEL" '
+    /^\[extra\]$/ && !inserted {
         print "[" repo "]"
-        print "SigLevel = Optional TrustAll"
+        print "SigLevel = " sig
         print "Server = " url
         print ""
         inserted = 1
@@ -163,11 +165,13 @@ Server = https://mirror.moson.org/endeavouros/repo/$repo/$arch
 EOF
 
 assert_lapis_repo_priority() {
-    local conf="$1" lapis_line core_line
-    lapis_line="$(grep -n -m1 -F "[${LAPIS_REPO_NAME}]" "$conf" | cut -d: -f1 || true)"
+    local conf="$1" core_line lapis_line extra_line
     core_line="$(grep -n -m1 -F "[core]" "$conf" | cut -d: -f1 || true)"
-    if [ -z "$lapis_line" ] || [ -z "$core_line" ] || [ "$lapis_line" -ge "$core_line" ]; then
-        echo "[$LAPIS_REPO_NAME] must appear above [core] in $conf" >&2
+    lapis_line="$(grep -n -m1 -F "[${LAPIS_REPO_NAME}]" "$conf" | cut -d: -f1 || true)"
+    extra_line="$(grep -n -m1 -F "[extra]" "$conf" | cut -d: -f1 || true)"
+    if [ -z "$core_line" ] || [ -z "$lapis_line" ] || [ -z "$extra_line" ] ||
+        [ "$lapis_line" -le "$core_line" ] || [ "$lapis_line" -ge "$extra_line" ]; then
+        echo "[$LAPIS_REPO_NAME] must appear after [core] and above [extra] in $conf" >&2
         exit 1
     fi
 }
@@ -380,7 +384,7 @@ EOF
 mkdir -p "$ROOTFS_DIR/etc/systemd/system-generators"
 cat > "$ROOTFS_DIR/etc/fstab" <<EOF
 LABEL=$ROOTFS_LABEL /         ext4 defaults,x-systemd.growfs 0 1
-LABEL=$ESP_LABEL     /boot/efi vfat defaults,nofail,x-systemd.device-timeout=10 0 2
+LABEL=$ESP_LABEL     /boot/efi vfat defaults,umask=0077,nofail,x-systemd.device-timeout=10 0 2
 EOF
 # /boot is not in fstab. lenovocust is LABEL=boot and linuxboot is
 # LABEL=linuxboot. The generator mounts the label GRUB put on the command
@@ -451,28 +455,112 @@ install_plasma_firstboot() {
     fi
     install -Dm755 "$SCRIPT_DIR/plasma-firstboot.sh" \
         "$ROOTFS_DIR/usr/local/bin/lapis-firstboot-setup"
+    install -d "$ROOTFS_DIR/usr/local/libexec"
+    cat > "$ROOTFS_DIR/usr/local/libexec/lapis-firstboot-apply" <<'APPLY_EOF'
+#!/bin/sh
+set -eu
+
+STATE_DIR=/var/lib/lapis-firstboot
+SENTINEL="$STATE_DIR/needs-setup"
+SETUP_USER=lapis-setup
+SDDM_FIRSTBOOT=/etc/sddm.conf.d/99-firstboot-autologin.conf
+DEFAULT_SHELL="/bin/bash"
+
+[ "$(id -u)" -eq 0 ] || exit 1
+[ -f "$SENTINEL" ] || exit 0
+
+if [ "${1:-}" = "--abort" ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl restart --no-block sddm.service || systemctl reboot || true
+    fi
+    exit 0
+fi
+
+IFS= read -r username || exit 1
+IFS= read -r fullname || exit 1
+IFS= read -r hostname || exit 1
+IFS= read -r password || exit 1
+
+printf '%s' "$username" | grep -Eq '^[a-z_][a-z0-9_-]*$' || exit 1
+[ "$username" != "root" ] && [ "$username" != "$SETUP_USER" ] || exit 1
+! id "$username" >/dev/null 2>&1 || exit 1
+if [ -n "$fullname" ] && printf '%s' "$fullname" | LC_ALL=C grep -q '[[:cntrl:]:]'; then
+    exit 1
+fi
+printf '%s' "$hostname" | grep -Eq '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$' || exit 1
+[ -n "$password" ] || exit 1
+
+if [ -n "$fullname" ]; then
+    useradd -m -G wheel -s "$DEFAULT_SHELL" -c "$fullname" "$username"
+else
+    useradd -m -G wheel -s "$DEFAULT_SHELL" "$username"
+fi
+
+printf '%s:%s\n' "$username" "$password" | chpasswd
+passwd -l root
+printf '%s\n' "$hostname" > /etc/hostname
+cat > /etc/hosts <<HOSTS
+127.0.0.1 localhost
+::1 localhost
+127.0.1.1 $hostname.localdomain $hostname
+HOSTS
+
+rm -f "$SDDM_FIRSTBOOT" /etc/sudoers.d/99-lapis-firstboot "$SENTINEL"
+rm -f "/home/$SETUP_USER/.config/autostart/lapis-firstboot-setup.desktop"
+usermod -L -e 1 -s /usr/bin/nologin "$SETUP_USER" 2>/dev/null || true
+
+cat > /etc/systemd/system/lapis-firstboot-cleanup.service <<'CLEANUP_EOF'
+[Unit]
+Description=Remove temporary Lapis first-boot setup account
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'userdel -r lapis-setup 2>/dev/null || true; rm -rf /var/lib/lapis-firstboot /usr/local/bin/lapis-firstboot-setup /usr/local/libexec/lapis-firstboot-apply /etc/systemd/system/multi-user.target.wants/lapis-firstboot-cleanup.service /etc/systemd/system/lapis-firstboot-cleanup.service'
+
+[Install]
+WantedBy=multi-user.target
+CLEANUP_EOF
+mkdir -p /etc/systemd/system/multi-user.target.wants
+ln -sf ../lapis-firstboot-cleanup.service /etc/systemd/system/multi-user.target.wants/lapis-firstboot-cleanup.service
+
+systemctl reboot
+APPLY_EOF
+    chmod 755 "$ROOTFS_DIR/usr/local/libexec/lapis-firstboot-apply"
+
+    arch-chroot "$ROOTFS_DIR" sh -eu -c '
+        if ! id lapis-setup >/dev/null 2>&1; then
+            useradd -m -s /bin/bash -c "Lapis First Boot Setup" lapis-setup
+        fi
+        passwd -l lapis-setup
+        passwd -l root
+    '
+
     install -d "$ROOTFS_DIR/etc/sddm.conf.d" \
         "$ROOTFS_DIR/var/lib/lapis-firstboot" \
-        "$ROOTFS_DIR/root/.config/autostart"
+        "$ROOTFS_DIR/etc/sudoers.d" \
+        "$ROOTFS_DIR/home/lapis-setup/.config/autostart"
+    arch-chroot "$ROOTFS_DIR" chown lapis-setup:lapis-setup \
+        /home/lapis-setup/.config /home/lapis-setup/.config/autostart
     cat > "$ROOTFS_DIR/etc/sddm.conf.d/99-firstboot-autologin.conf" <<EOF
 [Autologin]
-User=root
+User=lapis-setup
 Session=$session_name
 Relogin=false
-
-[Users]
-MinimumUid=0
-HideUsers=
 EOF
-    cat > "$ROOTFS_DIR/root/.config/autostart/lapis-firstboot-setup.desktop" <<'EOF'
+    cat > "$ROOTFS_DIR/home/lapis-setup/.config/autostart/lapis-firstboot-setup.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=EndeavourOS Lapis First Boot Setup
-Exec=sh -lc 'sleep 3; exec /usr/local/bin/lapis-firstboot-setup'
+Exec=sh -lc 'sleep 1; exec /usr/local/bin/lapis-firstboot-setup'
 NoDisplay=true
 EOF
+    chmod 644 "$ROOTFS_DIR/home/lapis-setup/.config/autostart/lapis-firstboot-setup.desktop"
+    cat > "$ROOTFS_DIR/etc/sudoers.d/99-lapis-firstboot" <<'EOF'
+lapis-setup ALL=(root) NOPASSWD: /usr/local/libexec/lapis-firstboot-apply, /usr/local/libexec/lapis-firstboot-apply --abort
+EOF
+    chmod 440 "$ROOTFS_DIR/etc/sudoers.d/99-lapis-firstboot"
     : > "$ROOTFS_DIR/var/lib/lapis-firstboot/needs-setup"
-    printf '%s\n' 'root:root' | arch-chroot "$ROOTFS_DIR" chpasswd
 }
 
 configure_plasma_fingerprint_pam() {
@@ -499,15 +587,16 @@ session     include     system-login
 EOF
         fi
         if ! grep -q 'pam_fprintd\.so' "$pam_file"; then
-            # Try a typed password first so password login works immediately
-            # (and still unlocks KWallet via system-login), falling back to
-            # pam_fprintd.so when submitted empty; when no fingerprint is
-            # enrolled, pam_fprintd.so returns PAM_AUTHINFO_UNAVAIL and falls
-            # through cleanly to system-login.
+            # Enforce pam_nologin and pam_faillock preauth first, then try a
+            # typed password or fingerprint, jumping only past system-login
+            # (never bypassing pam_nologin, pam_faillock, or downstream
+            # optional keyring/kwallet modules).
             awk '
                 !inserted && /^[[:space:]]*-?auth[[:space:]]/ {
-                    print "auth        [success=1 new_authtok_reqd=1 default=ignore]  pam_unix.so try_first_pass likeauth"
-                    print "-auth       sufficient                                     pam_fprintd.so"
+                    print "auth        requisite                                      pam_nologin.so"
+                    print "auth        required                                       pam_faillock.so preauth"
+                    print "auth        [success=2 new_authtok_reqd=2 default=ignore]  pam_unix.so try_first_pass likeauth"
+                    print "-auth       [success=1 default=ignore]                     pam_fprintd.so"
                     inserted = 1
                 }
                 { print }
@@ -549,6 +638,7 @@ enable_if_installed() {
 enable_unit NetworkManager.service
 mask_unit NetworkManager-wait-online.service
 enable_unit systemd-timesyncd.service
+enable_if_installed firewalld.service
 mkdir -p "$ROOTFS_DIR/etc/NetworkManager/conf.d"
 rm -f "$ROOTFS_DIR/etc/NetworkManager/conf.d/wifi-iwd.conf"
 cat > "$ROOTFS_DIR/etc/NetworkManager/conf.d/wifi.conf" <<'EOF'
@@ -1020,8 +1110,12 @@ require_known_slot() {
 
 verify_sums() {
     if [ ! -f SHA256SUMS ]; then
-        echo "SHA256SUMS is not present; not checking file hashes."
-        return 0
+        if [ "${SKIP_SHA256:-0}" = 1 ]; then
+            echo "WARNING: SHA256SUMS is not present; continuing because SKIP_SHA256=1." >&2
+            return 0
+        fi
+        echo "Refusing to flash: SHA256SUMS is missing (set SKIP_SHA256=1 to override)." >&2
+        exit 1
     fi
     sha256sum -c SHA256SUMS
 }

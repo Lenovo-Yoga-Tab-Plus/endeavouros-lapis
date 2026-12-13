@@ -1,23 +1,17 @@
 #!/bin/sh
-# First Plasma boot on lapis. SDDM has autologged root so this dialog can
-# create the real account. Root is locked again before the reboot.
-# Cancelling closes this session instead of leaving the root desktop open,
-# while keeping first-boot intact so the tablet cannot be locked out with
-# zero regular users.
+# First Plasma boot on lapis. SDDM autologins the unprivileged lapis-setup
+# account so this dialog can create the real account via the scoped root
+# helper (/usr/local/libexec/lapis-firstboot-apply). Root stays locked.
 set -eu
 
 TITLE="EndeavourOS Lapis Setup"
 STATE_DIR=/var/lib/lapis-firstboot
 SENTINEL="$STATE_DIR/needs-setup"
-LOCK_FILE="$STATE_DIR/lock"
-AUTOSTART_FILE=/root/.config/autostart/lapis-firstboot-setup.desktop
-SDDM_FIRSTBOOT=/etc/sddm.conf.d/99-firstboot-autologin.conf
+LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/lapis-firstboot.lock"
 DEFAULT_HOSTNAME="lapis"
-DEFAULT_SHELL="/bin/bash"
 
 [ -f "$SENTINEL" ] || exit 0
 
-mkdir -p "$STATE_DIR"
 exec 9>"$LOCK_FILE"
 flock -n 9 || exit 0
 
@@ -93,32 +87,13 @@ valid_hostname() {
 }
 
 abort_setup() {
-    session="${XDG_SESSION_ID:-}"
-    if command -v loginctl >/dev/null 2>&1; then
-        if [ -n "$session" ]; then
-            loginctl lock-session "$session" || true
-            if loginctl terminate-session "$session"; then
-                exit 1
-            fi
-        else
-            loginctl lock-session || true
-        fi
-    fi
-    # Never lock root or remove first-boot files here: if no regular user
-    # exists yet, locking root would make the tablet impossible to log into.
-    # Restart SDDM to tear down the root desktop cleanly; fall back to reboot.
-    if command -v systemctl >/dev/null 2>&1; then
-        if systemctl restart --no-block sddm.service; then
-            exit 1
-        fi
-        systemctl reboot || true
-    fi
+    sudo -n /usr/local/libexec/lapis-firstboot-apply --abort || true
     exit 1
 }
 
 prompt_info "Welcome to EndeavourOS for the Lenovo Yoga Tab Plus.
 
-This first boot creates your user account, then reboots to the login screen. Root is locked again afterward, and your user can use sudo." || abort_setup
+This first boot creates your user account, then reboots to the login screen. Root stays locked, and your user can use sudo." || abort_setup
 
 while :; do
     fullname="$(prompt_optional_text "Full name (optional):" "")" || abort_setup
@@ -132,8 +107,8 @@ while :; do
         prompt_error "Invalid username."
         continue
     fi
-    if id "$username" >/dev/null 2>&1; then
-        prompt_error "User '$username' already exists."
+    if [ "$username" = "root" ] || [ "$username" = "lapis-setup" ] || id "$username" >/dev/null 2>&1; then
+        prompt_error "User '$username' is reserved or already exists."
         continue
     fi
     hostname="$(prompt_required_text "Hostname:" "$DEFAULT_HOSTNAME")" || abort_setup
@@ -146,24 +121,9 @@ while :; do
     break
 done
 
-if [ -n "$fullname" ]; then
-    useradd -m -G wheel -s "$DEFAULT_SHELL" -c "$fullname" "$username"
-else
-    useradd -m -G wheel -s "$DEFAULT_SHELL" "$username"
-fi
-
-printf '%s:%s\n' "$username" "$password" | chpasswd
-printf '%s\n' "$hostname" > /etc/hostname
-cat > /etc/hosts <<HOSTS
-127.0.0.1 localhost
-::1 localhost
-127.0.1.1 $hostname.localdomain $hostname
-HOSTS
-
-passwd -l root
-rm -f "$SDDM_FIRSTBOOT" "$AUTOSTART_FILE" "$SENTINEL"
-
 prompt_info "Setup complete.
 
-User '$username' was created, the hostname is '$hostname', and the system will now reboot to the login screen." || true
-systemctl reboot
+User '$username' will be created, the hostname set to '$hostname', and the system will now reboot to the login screen." || true
+
+printf '%s\n%s\n%s\n%s\n' "$username" "$fullname" "$hostname" "$password" | \
+    sudo -n /usr/local/libexec/lapis-firstboot-apply
