@@ -711,10 +711,11 @@ enable_unit mnt-persist.mount
 # 10-usb0.network assigns 172.16.42.1/24 only when networkd is running.
 # NetworkManager keeps Wi-Fi. The packaged 20-wlan.network would take those
 # interfaces once networkd starts, so the image replaces that match.
+# Mask systemd-networkd-wait-online because usb0 has no carrier without a USB host.
 enable_if_installed lapis-usb-gadget.service
-enable_if_installed lapis-adbd.service
 if unit_installed systemd-networkd.service; then
     enable_unit systemd-networkd.service
+    mask_unit systemd-networkd-wait-online.service
     if [ -f "$ROOTFS_DIR/usr/lib/systemd/network/10-usb0.network" ]; then
         mkdir -p "$ROOTFS_DIR/etc/NetworkManager/conf.d"
         cat > "$ROOTFS_DIR/etc/NetworkManager/conf.d/99-lapis-usb0.conf" <<'EOF'
