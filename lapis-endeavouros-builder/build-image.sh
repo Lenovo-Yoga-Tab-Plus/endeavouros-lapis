@@ -137,7 +137,10 @@ sed -i '/^\[options\]$/a DisableSandbox' "$PACMAN_CONF"
 # Place [$LAPIS_REPO_NAME] after [core] and before [extra] so [core] system
 # packages can never be shadowed, while patched [extra] packages such as
 # libcamera still come from [$LAPIS_REPO_NAME].
-LAPIS_REPO_SIGLEVEL="${LAPIS_REPO_SIGLEVEL:-Optional TrustAll}"
+LAPIS_REPO_SIGLEVEL="Required TrustedOnly"
+LAPIS_SIGNER=E8C73999696CF46270F0D0FFCB5F57315C476DE6
+pacman-key --add "$SCRIPT_DIR/lapis.asc"
+pacman-key --lsign-key "$LAPIS_SIGNER"
 awk -v repo="$LAPIS_REPO_NAME" -v url="$LAPIS_REPO_URL" -v sig="$LAPIS_REPO_SIGLEVEL" '
     /^\[extra\]$/ && !inserted {
         print "[" repo "]"
@@ -349,6 +352,9 @@ fi
 
 echo "### Installing packager keys into the rootfs..."
 arch-chroot "$ROOTFS_DIR" pacman-key --populate archlinuxarm endeavouros
+install -Dm644 "$SCRIPT_DIR/lapis.asc" "$ROOTFS_DIR/usr/share/pacman/keyrings/lapis.asc"
+arch-chroot "$ROOTFS_DIR" pacman-key --add /usr/share/pacman/keyrings/lapis.asc
+arch-chroot "$ROOTFS_DIR" pacman-key --lsign-key "$LAPIS_SIGNER"
 
 # The container conf turns sandboxing off and pins one EndeavourOS mirror so
 # this build can run. The image uses the mirrorlist package instead.
