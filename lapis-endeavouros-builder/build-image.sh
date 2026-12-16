@@ -1014,7 +1014,7 @@ EOF
 FLASH_PREFLIGHT="$(cat <<'EOF'
 fastboot_var() {
     local name="$1" line
-    line="$(fastboot getvar "$name" 2>&1 | tr -d '\r' | sed 's/^(bootloader) //' || true)"
+    line="$(target_fastboot getvar "$name" 2>&1 | tr -d '\r' | sed 's/^(bootloader) //' || true)"
     printf '%s\n' "$line" | awk -v name="$name" 'index($0, name ":") == 1 {
         val = substr($0, length(name) + 2)
         gsub(/[[:space:]]/, "", val)
@@ -1071,14 +1071,22 @@ require_partition_fits() {
 }
 
 one_fastboot_device() {
-    local count
-    count="$(fastboot devices 2>/dev/null | awk 'NF >= 2 && $2 == "fastboot" { n++ } END { print n + 0 }' || true)"
-    count="${count:-0}"
-    if [ "$count" -ne 1 ]; then
-        echo "Need exactly one fastboot device, found ${count}." >&2
-        fastboot devices >&2 || true
+    local devices serial
+    devices=$(fastboot devices)
+    serial=$(awk '$2 == "fastboot" { print $1 }' <<< "$devices")
+    if [[ -z $serial || $serial == *[[:space:]]* || $serial == *'?'* ]]; then
+        echo "Expected one identifiable fastboot device." >&2
         exit 1
     fi
+    if [[ -n ${target_serial:-} && $target_serial != "$serial" ]]; then
+        echo "Fastboot device changed during preflight." >&2
+        exit 1
+    fi
+    target_serial=$serial
+}
+
+target_fastboot() {
+    fastboot -s "${target_serial:?missing fastboot serial}" "$@"
 }
 
 require_product() {
@@ -1093,6 +1101,7 @@ require_product() {
 require_slot_a() {
     local slot
     slot="$(fastboot_var current-slot)"
+    initial_slot=$slot
     if [ "$slot" != "a" ]; then
         echo "Refusing to flash: current-slot is '${slot:-unknown}', not a." >&2
         echo "This script writes userdata and does not switch slots." >&2
@@ -1104,6 +1113,7 @@ require_slot_a() {
 require_known_slot() {
     local slot
     slot="$(fastboot_var current-slot)"
+    initial_slot=$slot
     case "$slot" in
         a|b)
             echo "current-slot is ${slot}."
@@ -1164,6 +1174,7 @@ require_product
 require_slot_a
 verify_sums
 refuse_boot_label_collision linuxboot
+require_partition_fits vbmeta_a vbmeta_stock.img
 require_partition_fits boot_a silicium.img
 require_partition_fits pstoredump endeavouros_esp.raw
 require_partition_fits lenovocust endeavouros_boot.raw
@@ -1181,12 +1192,15 @@ echo "Slot B, dtbo_b, vbmeta_b, and linuxboot are not written."
 read -r -p "Type yes to flash: " answer
 [ "\$answer" = "yes" ] || { echo "Cancelled."; exit 1; }
 
-fastboot flash boot_a silicium.img
-fastboot flash pstoredump endeavouros_esp.raw
-fastboot flash lenovocust endeavouros_boot.raw
-fastboot flash userdata endeavouros_rootfs.raw
-fastboot erase dtbo_a
-fastboot --disable-verity --disable-verification flash vbmeta_a vbmeta_stock.img
+one_fastboot_device
+require_product
+[[ \$(fastboot_var current-slot) == "\$initial_slot" ]] || { echo "Slot changed" >&2; exit 1; }
+target_fastboot flash boot_a silicium.img
+target_fastboot flash pstoredump endeavouros_esp.raw
+target_fastboot flash lenovocust endeavouros_boot.raw
+target_fastboot flash userdata endeavouros_rootfs.raw
+target_fastboot erase dtbo_a
+target_fastboot --disable-verity --disable-verification flash vbmeta_a vbmeta_stock.img
 EOF
 
 cat > "$OUT/flash-multiboot.sh" <<EOF
@@ -1217,6 +1231,7 @@ one_fastboot_device
 require_product
 require_known_slot
 verify_sums
+require_partition_fits vbmeta_a vbmeta_stock.img
 require_partition_fits boot_a silicium.img
 require_partition_fits pstoredump endeavouros_esp_multiboot.raw
 require_partition_fits linuxboot endeavouros_linuxboot.raw
@@ -1235,12 +1250,15 @@ echo "userdata is not written. Slot B, dtbo_b, vbmeta_b, and lenovocust are not 
 read -r -p "Type yes to flash: " answer
 [ "\$answer" = "yes" ] || { echo "Cancelled."; exit 1; }
 
-fastboot flash boot_a silicium.img
-fastboot flash pstoredump endeavouros_esp_multiboot.raw
-fastboot flash linuxboot endeavouros_linuxboot.raw
-fastboot flash "\$ROOT_PART" endeavouros_rootfs.raw
-fastboot erase dtbo_a
-fastboot --disable-verity --disable-verification flash vbmeta_a vbmeta_stock.img
+one_fastboot_device
+require_product
+[[ \$(fastboot_var current-slot) == "\$initial_slot" ]] || { echo "Slot changed" >&2; exit 1; }
+target_fastboot flash boot_a silicium.img
+target_fastboot flash pstoredump endeavouros_esp_multiboot.raw
+target_fastboot flash linuxboot endeavouros_linuxboot.raw
+target_fastboot flash "\$ROOT_PART" endeavouros_rootfs.raw
+target_fastboot erase dtbo_a
+target_fastboot --disable-verity --disable-verification flash vbmeta_a vbmeta_stock.img
 EOF
 chmod +x "$OUT/flash.sh" "$OUT/flash-multiboot.sh"
 
