@@ -21,6 +21,9 @@ jobs:
     steps:
       - checkout
       - run:
+          name: Exercise generated flash scripts without hardware
+          command: bash tests/flash.sh
+      - run:
           name: Show runner details
           command: |
             uname -a
