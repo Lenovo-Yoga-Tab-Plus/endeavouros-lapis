@@ -820,6 +820,23 @@ if [ ! -x "$ROOTFS_DIR/usr/bin/waydroid" ]; then
     exit 1
 fi
 
+# Check the installed audio stack on both desktops.
+for file in \
+    /usr/lib/lapis/pipewire-0.3/libpipewire-module-protocol-pulse.so \
+    /usr/lib/systemd/user/pipewire-pulse.service.d/60-lapis.conf \
+    /usr/share/wireplumber/scripts/monitors/lapis-alsa.lua \
+    /usr/share/wireplumber/wireplumber.conf.d/lapis-audio.conf; do
+    if [ ! -s "$ROOTFS_DIR$file" ]; then
+        echo "Missing Lapis audio file $file" >&2
+        exit 1
+    fi
+done
+if [ -e "$ROOTFS_DIR/usr/lib/systemd/user/org.gnome.Shell@.service.d/20-lapis-audio.conf" ] ||
+    [ "$(readlink "$ROOTFS_DIR/etc/systemd/user/org.gnome.Shell-disable-extensions.service" || true)" = /dev/null ]; then
+    echo "Obsolete GNOME session overrides are present" >&2
+    exit 1
+fi
+
 # Stock iio-sensor-proxy owns its bus name before it opens the SSC sensors and
 # drops a claim that lands in between. lapis-autobright claims the light right
 # then, and auto-brightness reads 0 lux for the whole boot.
